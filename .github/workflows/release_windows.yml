@@ -106,11 +106,28 @@ jobs:
           choco install wixtoolset
           echo "/c/Program\ Files\ \(x86\)/Windows\ Kits/10/bin/10.0.19041.0/x64" >> $GITHUB_PATH
 
-      - name: Build helper and its standalone installer
+      - name: Build helper
         shell: bash
         run: |
           set -e
           cargo build --release
+
+      # The helper takes over the checks the application reports only when
+      # their creator is signed by the helper's own signer
+      # (edamame_foundation fim_support::adopt_reported_own_checks): an
+      # unsigned helper refuses them all. Sign the executable with the
+      # certificate the MSI and the application use, before cargo wix
+      # packages it.
+      - name: Signing of the Helper executable
+        # We can't use bash here, as the AzureSignTool is a .NET tool
+        run: |
+          AzureSignTool sign -kvt ${{ secrets.AZURE_SIGN_TENANT_ID }} -kvu ${{ secrets.AZURE_SIGN_KEY_VAULT_URI }} -kvi ${{ secrets.AZURE_SIGN_CLIENT_ID }} -kvs ${{ secrets.AZURE_SIGN_CLIENT_SECRET }} -kvc ${{ secrets.AZURE_SIGN_CERT_NAME }} -tr http://timestamp.digicert.com -v ./target/release/edamame_helper.exe
+          if ($LASTEXITCODE -ne 0) { throw "AzureSignTool failed on edamame_helper.exe (exit $LASTEXITCODE)" }
+
+      - name: Build helper standalone installer
+        shell: bash
+        run: |
+          set -e
           # cargo wix invokes WIX light.exe on the just-built binaries.
           # Self-hosted Windows runner (vm-runner-windows) has Windows
           # Defender real-time protection enabled, and Defender's heuristics
@@ -158,6 +175,23 @@ jobs:
         run: |
           $VERSION = (Get-Content ./Cargo.toml | Select-String '^version =' | ForEach-Object { $_.Line.Split('=')[1].Trim().Trim('"') })
           AzureSignTool sign -kvt ${{ secrets.AZURE_SIGN_TENANT_ID }} -kvu ${{ secrets.AZURE_SIGN_KEY_VAULT_URI }} -kvi ${{ secrets.AZURE_SIGN_CLIENT_ID }} -kvs ${{ secrets.AZURE_SIGN_CLIENT_SECRET }} -kvc ${{ secrets.AZURE_SIGN_CERT_NAME }} -tr http://timestamp.digicert.com -v ./target/wix/edamame_helper-$VERSION-x86_64.msi
+
+      # Fails the job when the MSI, or the helper executable it packages,
+      # is not validly signed by the application's signer. The script comes
+      # from the edamame_foundation this helper builds with.
+      - name: Check the packaged helper's signer
+        shell: pwsh
+        run: |
+          $VERSION = (Get-Content ./Cargo.toml | Select-String '^version =' | ForEach-Object { $_.Line.Split('=')[1].Trim().Trim('"') })
+          # A hashtable: some crates declare features that differ only by case.
+          $metadata = cargo metadata --format-version 1 --locked
+          if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed (exit $LASTEXITCODE)" }
+          $foundation = ($metadata -join "`n" | ConvertFrom-Json -AsHashtable)['packages'] | Where-Object { $_['name'] -eq 'edamame_foundation' } | Select-Object -First 1
+          if (-not $foundation) { throw "edamame_foundation is not among the helper's packages" }
+          $check = Join-Path (Split-Path $foundation['manifest_path']) 'tools/check_signed_helper.ps1'
+          if (-not (Test-Path -LiteralPath $check)) { throw "no $check in the edamame_foundation this helper builds with" }
+          & $check -Package "./target/wix/edamame_helper-$VERSION-x86_64.msi" -Signer 'EDAMAME TECHNOLOGIES SAS'
+          if ($LASTEXITCODE -ne 0) { throw "the packaged helper is not signed by EDAMAME TECHNOLOGIES SAS" }
 
       - name: Naming of the Helper
         shell: bash
