@@ -44,6 +44,13 @@ console-subscriber = "0.4.1"
 # Encrypted env (weak)
 envcrypt = "0.5.0"
 
+[features]
+# A development and test helper that accepts the peers its rule refuses and
+# logs what it would have refused (edamame_foundation's caller-check-test-peers),
+# for machines whose application is not the signed, installed one. Never in a
+# shipping build: the release workflows fail when it is enabled.
+caller-check-test-peers = ["edamame_foundation/caller-check-test-peers"]
+
 # Windows
 [target.'cfg(any(target_os = "windows"))'.dependencies]
 windows-service = "0.8.0"

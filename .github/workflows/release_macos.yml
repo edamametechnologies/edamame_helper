@@ -140,6 +140,25 @@ jobs:
             target/x86_64-apple-darwin/release/edamame_helper \
             target/aarch64-apple-darwin/release/edamame_helper
 
+      # A helper built with edamame_foundation's caller-check-test-peers
+      # feature accepts every local peer on its channel: never ship one. The
+      # check is the edamame_foundation this helper builds with.
+      - name: The shipping helper carries no test feature
+        shell: bash
+        run: |
+          set -euo pipefail
+          foundation_dir=$(cargo metadata --format-version 1 --locked \
+            | python3 -I -c 'import json, os, sys; p = [x for x in json.load(sys.stdin)["packages"] if x["name"] == "edamame_foundation"]; print(os.path.dirname(p[0]["manifest_path"]) if p else "")')
+          check="$foundation_dir/tools/check_shipping_helper.sh"
+          if [ -z "$foundation_dir" ] || [ ! -f "$check" ]; then
+            echo "::error::no tools/check_shipping_helper.sh in the edamame_foundation this helper builds with"
+            exit 1
+          fi
+          for target in x86_64-apple-darwin aarch64-apple-darwin; do
+            CARGO_TREE_ARGS="--target $target" bash "$check" . "target/$target/release/edamame_helper"
+          done
+          bash "$check" . target/release/edamame_helper
+
       - name: Packaging and signing of the Helper
         shell: bash
         run: |

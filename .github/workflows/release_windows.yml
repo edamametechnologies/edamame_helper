@@ -118,6 +118,28 @@ jobs:
       # unsigned helper refuses them all. Sign the executable with the
       # certificate the MSI and the application use, before cargo wix
       # packages it.
+      # A helper built with edamame_foundation's caller-check-test-peers
+      # feature accepts every local peer on its channel: never ship one. The
+      # check is the edamame_foundation this helper builds with, located here
+      # and run in the next step.
+      - name: Locate the shipping helper check
+        shell: pwsh
+        run: |
+          # A hashtable: some crates declare features that differ only by case.
+          $metadata = cargo metadata --format-version 1 --locked
+          if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed (exit $LASTEXITCODE)" }
+          $foundation = ($metadata -join "`n" | ConvertFrom-Json -AsHashtable)['packages'] | Where-Object { $_['name'] -eq 'edamame_foundation' } | Select-Object -First 1
+          if (-not $foundation) { throw "edamame_foundation is not among the helper's packages" }
+          $check = Join-Path (Split-Path $foundation['manifest_path']) 'tools/check_shipping_helper.sh'
+          if (-not (Test-Path -LiteralPath $check)) { throw "no $check in the edamame_foundation this helper builds with" }
+          "SHIPPING_HELPER_CHECK=$($check -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: The shipping helper carries no test feature
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash "$SHIPPING_HELPER_CHECK" . target/release/edamame_helper.exe
+
       - name: Signing of the Helper executable
         # We can't use bash here, as the AzureSignTool is a .NET tool
         run: |
