@@ -1,0 +1,76 @@
+name: Release scripts
+
+# The offline tests of the scripts the release workflows run to gate and
+# verify the Chocolatey publication (verified_release_assets.sh,
+# stable_channels_gate.sh), and a parse of every PowerShell file: no
+# network, no secret.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/scripts/**'
+      - 'tests/release/**'
+      - 'chocolatey/**'
+      - '.github/workflows/release_scripts.yml'
+  pull_request:
+    paths:
+      - '.github/scripts/**'
+      - 'tests/release/**'
+      - 'chocolatey/**'
+      - '.github/workflows/release_scripts.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Release script tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Offline tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          for suite in tests/release/*.sh; do
+            echo "::group::$suite"
+            bash "$suite"
+            echo "::endgroup::"
+          done
+
+      # PowerShell refuses a whole file that does not parse, every mode of it
+      # (2026-12-19: three publish.ps1 did not load).
+      # Parse every .ps1 here, where pwsh is preinstalled, so a parse error
+      # fails the change instead of a release. tests/release's
+      # ps1_variable_colon_test.sh guards the commonest shape offline.
+      - name: PowerShell parse check
+        if: runner.os == 'Linux'
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem -Path . -Recurse -File -Include *.ps1, *.psm1 |
+            Where-Object { $_.FullName -notmatch '[\\/](\.git|node_modules|target|build)[\\/]' })
+          $failed = 0
+          foreach ($f in $files) {
+            $tokens = $null
+            $errs = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$tokens, [ref]$errs) | Out-Null
+            if ($errs -and $errs.Count -gt 0) {
+              foreach ($e in $errs) {
+                Write-Host "::error file=$($f.FullName),line=$($e.Extent.StartLineNumber)::$($e.Message)"
+              }
+              $failed++
+            } else {
+              Write-Host "parsed: $($f.FullName)"
+            }
+          }
+          Write-Host "$($files.Count) PowerShell file(s), $failed that do not parse"
+          if ($failed -gt 0) { exit 1 }

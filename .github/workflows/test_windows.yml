@@ -16,29 +16,15 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Write permissions are required to upload the release asset.
-permissions: write-all
+# Nothing here writes to the repository.
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: windows-2022
     timeout-minutes: 90
 
-    env:
-      EDAMAME_HELPER_SENTRY: ${{ secrets.EDAMAME_HELPER_SENTRY }}
-      PWNED_API_KEY: ${{ secrets.PWNED_API_KEY }}
-      EDAMAME_TARGET: ${{ secrets.EDAMAME_TARGET }}
-      EDAMAME_SERVER: ${{ secrets.EDAMAME_SERVER }}
-      EDAMAME_SERVER_PEM: ${{ secrets.EDAMAME_SERVER_PEM }}
-      EDAMAME_SERVER_KEY: ${{ secrets.EDAMAME_SERVER_KEY }}
-      EDAMAME_CA_PEM: ${{ secrets.EDAMAME_CA_PEM }}
-      EDAMAME_CLIENT_PEM: ${{ secrets.EDAMAME_CLIENT_PEM }}
-      EDAMAME_CLIENT_KEY: ${{ secrets.EDAMAME_CLIENT_KEY }}
-      EDAMAME_CLIENT_CA_PEM: ${{ secrets.EDAMAME_CLIENT_CA_PEM }}
-      LAMBDA_SIGNATURE: ${{ secrets.LAMBDA_SIGNATURE }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-      AWS_REGION: ${{ secrets.AWS_REGION }}
 
     steps:
 
@@ -113,9 +99,8 @@ jobs:
           if (-not (Get-Command wget.exe -ErrorAction SilentlyContinue)) {
             choco install wget -y
           }
-          if (-not (dotnet tool list --global | Select-String -Pattern "AzureSignTool")) {
-            dotnet tool install --global AzureSignTool
-          }
+          # AzureSignTool at the version azure_sign.ps1 pins (installed or replaced)
+          & "$env:GITHUB_WORKSPACE/.github/scripts/azure_sign.ps1" -Install
 
       - name: Configure Windows clang-cl toolchain
         shell: pwsh
@@ -133,9 +118,18 @@ jobs:
           "AR_x86_64_pc_windows_msvc=$llvmLib" >> $env:GITHUB_ENV
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           targets: x86_64-pc-windows-msvc
+
+      # rust-toolchain.toml names the toolchain: install it (components and
+      # targets included) before any other rustup or cargo command. rustup's
+      # implicit install is deprecated (rustup#4836); `rustup show
+      # active-toolchain` installs it on a rustup older than 1.28.
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: rustup toolchain install || rustup show active-toolchain
 
       - name: Setup for edamame_helper
         shell: bash
@@ -143,12 +137,13 @@ jobs:
           CARGO_TARGET_DIR: target/cargo-install
           CARGO_BUILD_JOBS: 1
         run: |
-          cargo install --locked cargo-wix
+          cargo install --locked cargo-wix --version 0.3.9
           choco install wixtoolset
           echo "/c/Program\ Files\ \(x86\)/Windows\ Kits/10/bin/10.0.19041.0/x64" >> $GITHUB_PATH
 
       - name: Add Defender exclusions for build temp paths
         shell: pwsh
+        # soft: diagnostic, best-effort Defender exclusion; the build step it protects fails on its own
         continue-on-error: true
         run: |
           # Mitigate Defender real-time-scan race on prost-build's
@@ -190,6 +185,17 @@ jobs:
           # 32)") caused by Defender real-time scanning files that
           # cargo's parallel codegen jobs are simultaneously writing.
           CARGO_BUILD_JOBS: 1
+          EDAMAME_HELPER_SENTRY: ${{ secrets.EDAMAME_HELPER_SENTRY }}
+          PWNED_API_KEY: ${{ secrets.PWNED_API_KEY }}
+          EDAMAME_TARGET: ${{ secrets.EDAMAME_TARGET }}
+          EDAMAME_SERVER: ${{ secrets.EDAMAME_SERVER }}
+          EDAMAME_SERVER_PEM: ${{ secrets.EDAMAME_SERVER_PEM }}
+          EDAMAME_SERVER_KEY: ${{ secrets.EDAMAME_SERVER_KEY }}
+          EDAMAME_CA_PEM: ${{ secrets.EDAMAME_CA_PEM }}
+          EDAMAME_CLIENT_PEM: ${{ secrets.EDAMAME_CLIENT_PEM }}
+          EDAMAME_CLIENT_KEY: ${{ secrets.EDAMAME_CLIENT_KEY }}
+          EDAMAME_CLIENT_CA_PEM: ${{ secrets.EDAMAME_CLIENT_CA_PEM }}
+          LAMBDA_SIGNATURE: ${{ secrets.LAMBDA_SIGNATURE }}
         run: |
           # tonic/prost build scripts use the process temp directory for their
           # descriptor set. Keep that temp tree under target/, which is already
@@ -206,7 +212,7 @@ jobs:
           # Defender hashes a freshly written archive.
           attempt=1
           max=3
-          until cargo build --release; do
+          until cargo build --locked --release; do
             if [ $attempt -ge $max ]; then
               echo "cargo build failed after $max attempts"
               exit 1
@@ -218,10 +224,18 @@ jobs:
           cargo wix --nocapture --no-build
 
       - name: Signing of the Helper
+        env:
+          AZURE_SIGN_TENANT_ID: ${{ secrets.AZURE_SIGN_TENANT_ID }}
+          AZURE_SIGN_KEY_VAULT_URI: ${{ secrets.AZURE_SIGN_KEY_VAULT_URI }}
+          AZURE_SIGN_CLIENT_ID: ${{ secrets.AZURE_SIGN_CLIENT_ID }}
+          AZURE_SIGN_CLIENT_SECRET: ${{ secrets.AZURE_SIGN_CLIENT_SECRET }}
+          AZURE_SIGN_CERT_NAME: ${{ secrets.AZURE_SIGN_CERT_NAME }}
+          AZURE_SIGN_AUTH: ${{ vars.AZURE_SIGN_AUTH || 'access-token' }}
         # We can't use bash here, as the AzureSignTool is a .NET tool
+        shell: pwsh
         run: |
           $VERSION = (Get-Content ./Cargo.toml | Select-String '^version =' | ForEach-Object { $_.Line.Split('=')[1].Trim().Trim('"') })
-          AzureSignTool sign -kvt ${{ secrets.AZURE_SIGN_TENANT_ID }} -kvu ${{ secrets.AZURE_SIGN_KEY_VAULT_URI }} -kvi ${{ secrets.AZURE_SIGN_CLIENT_ID }} -kvs ${{ secrets.AZURE_SIGN_CLIENT_SECRET }} -kvc ${{ secrets.AZURE_SIGN_CERT_NAME }} -tr http://timestamp.digicert.com -v ./target/wix/edamame_helper-$VERSION-x86_64.msi
+          & "$env:GITHUB_WORKSPACE/.github/scripts/azure_sign.ps1" ./target/wix/edamame_helper-$VERSION-x86_64.msi
 
       - name: Naming of the Helper
         shell: bash
@@ -238,6 +252,17 @@ jobs:
           # rlib / prost-descriptor-set os-error-32 file-lock race that hits
           # the test debug rebuild on self-hosted vm-runner-windows.
           CARGO_BUILD_JOBS: 1
+          EDAMAME_HELPER_SENTRY: ${{ secrets.EDAMAME_HELPER_SENTRY }}
+          PWNED_API_KEY: ${{ secrets.PWNED_API_KEY }}
+          EDAMAME_TARGET: ${{ secrets.EDAMAME_TARGET }}
+          EDAMAME_SERVER: ${{ secrets.EDAMAME_SERVER }}
+          EDAMAME_SERVER_PEM: ${{ secrets.EDAMAME_SERVER_PEM }}
+          EDAMAME_SERVER_KEY: ${{ secrets.EDAMAME_SERVER_KEY }}
+          EDAMAME_CA_PEM: ${{ secrets.EDAMAME_CA_PEM }}
+          EDAMAME_CLIENT_PEM: ${{ secrets.EDAMAME_CLIENT_PEM }}
+          EDAMAME_CLIENT_KEY: ${{ secrets.EDAMAME_CLIENT_KEY }}
+          EDAMAME_CLIENT_CA_PEM: ${{ secrets.EDAMAME_CLIENT_CA_PEM }}
+          LAMBDA_SIGNATURE: ${{ secrets.LAMBDA_SIGNATURE }}
         run: |
           VERSION=$(grep '^version =' ./Cargo.toml | awk '{print $3}' | tr -d '"')
           # tonic/prost build scripts open `prost-descriptor-set` in the
@@ -279,6 +304,7 @@ jobs:
           #  echo "Helper log file not found"
           #  exit 1
           #fi
+        # soft: judged-elsewhere, 'Fail job if tests failed' fails the job on its outcome
         continue-on-error: true
 
       - name: EDAMAME Posture vulnerability gate
@@ -298,7 +324,7 @@ jobs:
     name: Slack alert
     needs: [build]
     if: always() && github.event_name != 'pull_request'
-    uses: edamametechnologies/.github/.github/workflows/slack-notify.yml@main
+    uses: edamametechnologies/.github/.github/workflows/slack-notify.yml@24e8d74517ab68d1b7fc794340da06c92831fe90 # main
     with:
       results: ${{ toJSON(needs) }}
     secrets:

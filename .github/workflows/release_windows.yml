@@ -4,37 +4,31 @@ on:
   workflow_dispatch:
     inputs:
       assemble_as_prerelease:
-        description: 'Create the GitHub release as a prerelease, so that releases/latest keeps answering the previous version while this version is assembled; the caller then publishes it (gh release edit <tag> --prerelease=false --latest). release_all.sh passes true once it carries that publish step. Default: the release is the latest as soon as it is created, as before.'
+        description: 'Create the GitHub release as a prerelease (the default since 2.4.0): releases/latest keeps answering the previous version and the stable Chocolatey channel is not written; release_all.sh tests the prerelease (Phase 2), then publishes it and moves the channels (Phase 3a, publish_channels.yml). false: the release is the latest as soon as it is created, and this run also writes the stable Chocolatey channel, as before 2.4.0 (nothing tests it first: an operator decision).'
         type: boolean
-        default: false
+        default: true
 
 # Auto cancel previous runs if they were not completed.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Write permissions are required to upload the release asset.
-permissions: write-all
+# Read-only by default; the build job gets what it writes.
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: vm-runner-windows
+    permissions:
+      # The release: create it, move its tag, upload its asset.
+      contents: write
+      # attest-build-provenance: the OIDC token and the attestation store.
+      id-token: write
+      attestations: write
+      # The EDAMAME Posture action reads this run's artifacts.
+      actions: read
 
-    env:
-      EDAMAME_HELPER_SENTRY: ${{ secrets.EDAMAME_HELPER_SENTRY }}
-      PWNED_API_KEY: ${{ secrets.PWNED_API_KEY }}
-      EDAMAME_TARGET: ${{ secrets.EDAMAME_TARGET }}
-      EDAMAME_SERVER: ${{ secrets.EDAMAME_SERVER }}
-      EDAMAME_SERVER_PEM: ${{ secrets.EDAMAME_SERVER_PEM }}
-      EDAMAME_SERVER_KEY: ${{ secrets.EDAMAME_SERVER_KEY }}
-      EDAMAME_CA_PEM: ${{ secrets.EDAMAME_CA_PEM }}
-      EDAMAME_CLIENT_PEM: ${{ secrets.EDAMAME_CLIENT_PEM }}
-      EDAMAME_CLIENT_KEY: ${{ secrets.EDAMAME_CLIENT_KEY }}
-      EDAMAME_CLIENT_CA_PEM: ${{ secrets.EDAMAME_CLIENT_CA_PEM }}
-      LAMBDA_SIGNATURE: ${{ secrets.LAMBDA_SIGNATURE }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-      AWS_REGION: ${{ secrets.AWS_REGION }}
 
     steps:
 
@@ -89,34 +83,54 @@ jobs:
           }
           protoc --version
           if ($LASTEXITCODE -ne 0) { throw "protoc --version failed (exit $LASTEXITCODE)" }
-          # Only install AzureSignTool if not already installed
-          if (-not (dotnet tool list --global | Select-String -Pattern "AzureSignTool")) {
-            dotnet tool install --global AzureSignTool
-          }
+          # AzureSignTool at the version azure_sign.ps1 pins (installed or replaced)
+          & "$env:GITHUB_WORKSPACE/.github/scripts/azure_sign.ps1" -Install
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           targets: x86_64-pc-windows-msvc
+
+      # rust-toolchain.toml names the toolchain: install it (components and
+      # targets included) before any other rustup or cargo command. rustup's
+      # implicit install is deprecated (rustup#4836); `rustup show
+      # active-toolchain` installs it on a rustup older than 1.28.
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: rustup toolchain install || rustup show active-toolchain
 
       - name: Setup for edamame_helper
         shell: bash
         run: |
-          cargo install cargo-wix
+          cargo install cargo-wix --version 0.3.9 --locked
           choco install wixtoolset
           echo "/c/Program\ Files\ \(x86\)/Windows\ Kits/10/bin/10.0.19041.0/x64" >> $GITHUB_PATH
 
       - name: Build helper
+        env:
+          EDAMAME_HELPER_SENTRY: ${{ secrets.EDAMAME_HELPER_SENTRY }}
+          PWNED_API_KEY: ${{ secrets.PWNED_API_KEY }}
+          EDAMAME_TARGET: ${{ secrets.EDAMAME_TARGET }}
+          EDAMAME_SERVER: ${{ secrets.EDAMAME_SERVER }}
+          EDAMAME_SERVER_PEM: ${{ secrets.EDAMAME_SERVER_PEM }}
+          EDAMAME_SERVER_KEY: ${{ secrets.EDAMAME_SERVER_KEY }}
+          EDAMAME_CA_PEM: ${{ secrets.EDAMAME_CA_PEM }}
+          EDAMAME_CLIENT_PEM: ${{ secrets.EDAMAME_CLIENT_PEM }}
+          EDAMAME_CLIENT_KEY: ${{ secrets.EDAMAME_CLIENT_KEY }}
+          EDAMAME_CLIENT_CA_PEM: ${{ secrets.EDAMAME_CLIENT_CA_PEM }}
+          LAMBDA_SIGNATURE: ${{ secrets.LAMBDA_SIGNATURE }}
         shell: bash
         run: |
           set -e
-          cargo build --release
+          cargo build --locked --release
 
       # The helper's debug files to Sentry, for the build that ships: the
       # executable and the PDB its release profile writes. Never fails the
       # release; without the token it warns.
       - name: Upload debug symbols to Sentry
         if: github.ref == 'refs/heads/main'
+        # soft: diagnostic, debug-symbol upload for crash reports; the shipped build does not depend on it
         continue-on-error: true
         timeout-minutes: 30
         shell: bash
@@ -153,12 +167,31 @@ jobs:
           bash "$SHIPPING_HELPER_CHECK" . target/release/edamame_helper.exe
 
       - name: Signing of the Helper executable
+        env:
+          AZURE_SIGN_TENANT_ID: ${{ secrets.AZURE_SIGN_TENANT_ID }}
+          AZURE_SIGN_KEY_VAULT_URI: ${{ secrets.AZURE_SIGN_KEY_VAULT_URI }}
+          AZURE_SIGN_CLIENT_ID: ${{ secrets.AZURE_SIGN_CLIENT_ID }}
+          AZURE_SIGN_CLIENT_SECRET: ${{ secrets.AZURE_SIGN_CLIENT_SECRET }}
+          AZURE_SIGN_CERT_NAME: ${{ secrets.AZURE_SIGN_CERT_NAME }}
+          AZURE_SIGN_AUTH: ${{ vars.AZURE_SIGN_AUTH || 'access-token' }}
         # We can't use bash here, as the AzureSignTool is a .NET tool
+        shell: pwsh
         run: |
-          AzureSignTool sign -kvt ${{ secrets.AZURE_SIGN_TENANT_ID }} -kvu ${{ secrets.AZURE_SIGN_KEY_VAULT_URI }} -kvi ${{ secrets.AZURE_SIGN_CLIENT_ID }} -kvs ${{ secrets.AZURE_SIGN_CLIENT_SECRET }} -kvc ${{ secrets.AZURE_SIGN_CERT_NAME }} -tr http://timestamp.digicert.com -v ./target/release/edamame_helper.exe
-          if ($LASTEXITCODE -ne 0) { throw "AzureSignTool failed on edamame_helper.exe (exit $LASTEXITCODE)" }
+          & "$env:GITHUB_WORKSPACE/.github/scripts/azure_sign.ps1" ./target/release/edamame_helper.exe
 
       - name: Build helper standalone installer
+        env:
+          EDAMAME_HELPER_SENTRY: ${{ secrets.EDAMAME_HELPER_SENTRY }}
+          PWNED_API_KEY: ${{ secrets.PWNED_API_KEY }}
+          EDAMAME_TARGET: ${{ secrets.EDAMAME_TARGET }}
+          EDAMAME_SERVER: ${{ secrets.EDAMAME_SERVER }}
+          EDAMAME_SERVER_PEM: ${{ secrets.EDAMAME_SERVER_PEM }}
+          EDAMAME_SERVER_KEY: ${{ secrets.EDAMAME_SERVER_KEY }}
+          EDAMAME_CA_PEM: ${{ secrets.EDAMAME_CA_PEM }}
+          EDAMAME_CLIENT_PEM: ${{ secrets.EDAMAME_CLIENT_PEM }}
+          EDAMAME_CLIENT_KEY: ${{ secrets.EDAMAME_CLIENT_KEY }}
+          EDAMAME_CLIENT_CA_PEM: ${{ secrets.EDAMAME_CLIENT_CA_PEM }}
+          LAMBDA_SIGNATURE: ${{ secrets.LAMBDA_SIGNATURE }}
         shell: bash
         run: |
           set -e
@@ -205,10 +238,18 @@ jobs:
           done
 
       - name: Signing of the Helper
+        env:
+          AZURE_SIGN_TENANT_ID: ${{ secrets.AZURE_SIGN_TENANT_ID }}
+          AZURE_SIGN_KEY_VAULT_URI: ${{ secrets.AZURE_SIGN_KEY_VAULT_URI }}
+          AZURE_SIGN_CLIENT_ID: ${{ secrets.AZURE_SIGN_CLIENT_ID }}
+          AZURE_SIGN_CLIENT_SECRET: ${{ secrets.AZURE_SIGN_CLIENT_SECRET }}
+          AZURE_SIGN_CERT_NAME: ${{ secrets.AZURE_SIGN_CERT_NAME }}
+          AZURE_SIGN_AUTH: ${{ vars.AZURE_SIGN_AUTH || 'access-token' }}
         # We can't use bash here, as the AzureSignTool is a .NET tool
+        shell: pwsh
         run: |
           $VERSION = (Get-Content ./Cargo.toml | Select-String '^version =' | ForEach-Object { $_.Line.Split('=')[1].Trim().Trim('"') })
-          AzureSignTool sign -kvt ${{ secrets.AZURE_SIGN_TENANT_ID }} -kvu ${{ secrets.AZURE_SIGN_KEY_VAULT_URI }} -kvi ${{ secrets.AZURE_SIGN_CLIENT_ID }} -kvs ${{ secrets.AZURE_SIGN_CLIENT_SECRET }} -kvc ${{ secrets.AZURE_SIGN_CERT_NAME }} -tr http://timestamp.digicert.com -v ./target/wix/edamame_helper-$VERSION-x86_64.msi
+          & "$env:GITHUB_WORKSPACE/.github/scripts/azure_sign.ps1" ./target/wix/edamame_helper-$VERSION-x86_64.msi
 
       # Fails the job when the MSI, or the helper executable it packages,
       # is not validly signed by the application's signer. The script comes
@@ -280,7 +321,7 @@ jobs:
       #   gh attestation verify <file> --repo edamametechnologies/edamame_helper
       - name: Attest build provenance
         if: github.ref == 'refs/heads/main'
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ./target/wix/edamame-helper-windows-*.msi
 
@@ -330,7 +371,7 @@ jobs:
         if: github.ref == 'refs/heads/main' && steps.get_release.outputs.exists != 'true'
         # This populates steps.get_release.outputs.upload_url with the upload_url of the release
         id: create_release
-        uses: actions/create-release@v1
+        uses: actions/create-release@0cb9c9b65d5d1901c1f53e5e66eaf4afd303e70e # v1.1.4
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -343,17 +384,33 @@ jobs:
       - name: Update the tag if it exists and points to a different commit
         if: github.ref == 'refs/heads/main' && steps.get_release.outputs.exists == 'true'
         run: |
-          gh release edit ${{ steps.get_release.outputs.tag }} --repo ${{ github.repository }} --target ${{ github.sha }}
+          gh release edit "$env:STEPS_GET_RELEASE_OUTPUTS_TAG" --repo ${{ github.repository }} --target ${{ github.sha }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STEPS_GET_RELEASE_OUTPUTS_TAG: ${{ steps.get_release.outputs.tag }}
           
+      # The stable package channels move here only when this run publishes
+      # the release as it builds it (assemble_as_prerelease false, the
+      # release published): see .github/scripts/stable_channels_gate.sh. A
+      # prerelease (release_all.sh Phase 1, a dispatch's default) moves none:
+      # Phase 3a publishes the verified files (publish_channels.yml).
+      - name: Whether this run moves the stable package channels
+        if: github.ref == 'refs/heads/main'
+        id: channels
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ASSEMBLE_AS_PRERELEASE: ${{ inputs.assemble_as_prerelease }}
+          TAG: ${{ steps.get_release.outputs.tag }}
+        run: bash .github/scripts/stable_channels_gate.sh "${GITHUB_REPOSITORY}" "$TAG" "$ASSEMBLE_AS_PRERELEASE" >> "$GITHUB_OUTPUT"
+
       # Find next available Chocolatey version (appends .1, .2, ... suffix if base exists)
       - name: Resolve Chocolatey package version
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && steps.channels.outputs.stable == 'true'
         id: check_choco
         shell: pwsh
         run: |
-          $BASE_VERSION = "${{ steps.get_release.outputs.version }}"
+          $BASE_VERSION = "$env:STEPS_GET_RELEASE_OUTPUTS_VERSION"
           $CHOCO_VERSION = $BASE_VERSION
 
           # Only a definite 404 means "this version is not on the feed". Any
@@ -405,6 +462,8 @@ jobs:
 
           Write-Host "Resolved Chocolatey version: $CHOCO_VERSION"
           echo "choco_version=$CHOCO_VERSION" >> $env:GITHUB_OUTPUT
+        env:
+          STEPS_GET_RELEASE_OUTPUTS_VERSION: ${{ steps.get_release.outputs.version }}
 
       # Main only - a published release's assets are IMMUTABLE (same guard as
       # edamame_cli's release_others.yml, "Check whether the release already
@@ -426,14 +485,17 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STEPS_GET_RELEASE_OUTPUTS_VERSION: ${{ steps.get_release.outputs.version }}
+          STEPS_GET_RELEASE_OUTPUTS_TAG: ${{ steps.get_release.outputs.tag }}
+          STEPS_GET_RELEASE_OUTPUTS_EXISTS: ${{ steps.get_release.outputs.exists }}
         run: |
           set -euo pipefail
-          VERSION="${{ steps.get_release.outputs.version }}"
-          TAG="${{ steps.get_release.outputs.tag }}"
+          VERSION="${STEPS_GET_RELEASE_OUTPUTS_VERSION}"
+          TAG="${STEPS_GET_RELEASE_OUTPUTS_TAG}"
           ASSET_NAME="edamame-helper-windows-${VERSION}.msi"
           echo "asset_name=${ASSET_NAME}" >> "$GITHUB_OUTPUT"
 
-          if [[ "${{ steps.get_release.outputs.exists }}" != "true" ]]; then
+          if [[ "${STEPS_GET_RELEASE_OUTPUTS_EXISTS}" != "true" ]]; then
             echo "Release ${TAG} is new; asset will be uploaded."
             echo "exists=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -467,10 +529,12 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STEPS_GET_RELEASE_OUTPUTS_VERSION: ${{ steps.get_release.outputs.version }}
+          STEPS_GET_RELEASE_OUTPUTS_TAG: ${{ steps.get_release.outputs.tag }}
         run: |
           set -euo pipefail
-          VERSION="${{ steps.get_release.outputs.version }}"
-          TAG="${{ steps.get_release.outputs.tag }}"
+          VERSION="${STEPS_GET_RELEASE_OUTPUTS_VERSION}"
+          TAG="${STEPS_GET_RELEASE_OUTPUTS_TAG}"
           ASSET_PATH="${GITHUB_WORKSPACE}/target/wix/edamame-helper-windows-${VERSION}.msi"
 
           if [[ ! -f "$ASSET_PATH" ]]; then
@@ -508,10 +572,12 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STEPS_GET_RELEASE_OUTPUTS_TAG: ${{ steps.get_release.outputs.tag }}
+          STEPS_ASSET_CHECK_OUTPUTS_ASSET_NAME: ${{ steps.asset_check.outputs.asset_name }}
         run: |
           set -euo pipefail
-          TAG="${{ steps.get_release.outputs.tag }}"
-          MSI_NAME="${{ steps.asset_check.outputs.asset_name }}"
+          TAG="${STEPS_GET_RELEASE_OUTPUTS_TAG}"
+          MSI_NAME="${STEPS_ASSET_CHECK_OUTPUTS_ASSET_NAME}"
           PUBLISHED_DIR="${RUNNER_TEMP}/published"
           mkdir -p "$PUBLISHED_DIR"
           rm -f "${PUBLISHED_DIR}/${MSI_NAME}"
@@ -529,12 +595,17 @@ jobs:
       # published there, the one this run built and uploaded otherwise.
       - name: Upload helper to AWS
         if: github.ref == 'refs/heads/main'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_REGION: ${{ secrets.AWS_REGION }}
+          STEPS_ASSET_CHECK_OUTPUTS_EXISTS: ${{ steps.asset_check.outputs.exists }}
         shell: bash
         run: |
           VERSION=$(grep '^version =' ./Cargo.toml | awk '{print $3}' | tr -d '"')
           MSI=edamame-helper-windows-${VERSION}.msi
           MSI_DIR=./target/wix
-          if [[ "${{ steps.asset_check.outputs.exists }}" == "true" ]]; then
+          if [[ "${STEPS_ASSET_CHECK_OUTPUTS_EXISTS}" == "true" ]]; then
             MSI_DIR="${RUNNER_TEMP}/published"
           fi
           if [[ ! -f "$MSI_DIR/$MSI" || ! -s "$MSI_DIR/$MSI" ]]; then
@@ -547,13 +618,16 @@ jobs:
 
       # Publish to Chocolatey with resolved version (may include .N suffix)
       - name: Publish to Chocolatey
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && steps.channels.outputs.stable == 'true'
         env:
           CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}
+          CHOCOLATEY_PUSH_CLIENT: ${{ vars.CHOCOLATEY_PUSH_CLIENT || 'in-process' }}
+          STEPS_GET_RELEASE_OUTPUTS_VERSION: ${{ steps.get_release.outputs.version }}
+          STEPS_CHECK_CHOCO_OUTPUTS_CHOCO_VERSION: ${{ steps.check_choco.outputs.choco_version }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $VERSION="${{ steps.get_release.outputs.version }}"
-          $CHOCO_VERSION="${{ steps.check_choco.outputs.choco_version }}"
+          $VERSION="$env:STEPS_GET_RELEASE_OUTPUTS_VERSION"
+          $CHOCO_VERSION="$env:STEPS_CHECK_CHOCO_OUTPUTS_CHOCO_VERSION"
           Write-Host "Cargo version: $VERSION / Chocolatey version: $CHOCO_VERSION"
           
           # Download the release asset to calculate SHA256 (retry for CDN propagation delay)
@@ -596,7 +670,9 @@ jobs:
           # and its SHA256, so a new build under the same version needs the
           # asset deleted from the release by hand first. The logic stays for
           # that case.
-          if ("${{ secrets.CHOCOLATEY_API_KEY }}" -ne "") {
+          if ("$env:CHOCOLATEY_API_KEY" -ne "") {
+            # Invoke-ChocolateyPush: the push, in process.
+            . ./chocolatey/push.ps1
             $published = $false
             for ($attempt = 0; $attempt -lt 20; $attempt++) {
               (Get-Content chocolatey/edamame-helper.nuspec) -replace '<version>.*</version>', "<version>${CHOCO_VERSION}</version>" | Set-Content chocolatey/edamame-helper.nuspec
@@ -609,13 +685,14 @@ jobs:
               }
 
               Write-Host "Pushing to Chocolatey ${CHOCO_VERSION}..."
-              $pushOut = choco push edamame-helper.${CHOCO_VERSION}.nupkg -s https://push.chocolatey.org/ -k ${{ secrets.CHOCOLATEY_API_KEY }} --verbose 2>&1 | Out-String
-              $pushRc = $LASTEXITCODE
+              $push = Invoke-ChocolateyPush -Package "edamame-helper.${CHOCO_VERSION}.nupkg"
+              $pushOut = $push.Text
+              $pushRc = $push.Rc
               Write-Host $pushOut
               if ($pushRc -eq 0) { $published = $true; break }
 
               if ($pushOut -match '409 \(Conflict\)' -or $pushOut -match 'already exists' -or $pushOut -match 'SkipDuplicate') {
-                $base = "${{ steps.get_release.outputs.version }}"
+                $base = "$env:STEPS_GET_RELEASE_OUTPUTS_VERSION"
                 $nextRev = 1
                 if ($CHOCO_VERSION -match "^$([regex]::Escape($base))\.(\d+)$") { $nextRev = [int]$Matches[1] + 1 }
                 $CHOCO_VERSION = "${base}.${nextRev}"
@@ -623,7 +700,7 @@ jobs:
                 continue
               }
 
-              Write-Host "ERROR: choco push failed with exit code $pushRc"
+              Write-Host "ERROR: the push to Chocolatey failed (exit code $pushRc)"
               exit $pushRc
             }
             if (-not $published) {
@@ -655,7 +732,7 @@ jobs:
           exit_on_vulnerability_findings: true
       - name: Slack alert on failure
         if: failure()
-        uses: slackapi/slack-github-action@v1.26.0
+        uses: slackapi/slack-github-action@70cd7be8e40a46e8b0eced40b0de447bdb42f68e # v1.26.0
         with:
           channel-id: ${{ vars.SLACK_ALERTS_CHANNEL || 'C072J0U9TH7' }}
           slack-message: "${{ steps.job_status_check.outcome == 'success' && '[JOB FAILURE]' || '' }}${{ steps.dump_sessions.outcome == 'failure' && '[POSTURE POST JOB FAILURE]' || '' }} Release workflow ${{ github.workflow }} for ${{ github.repository }} on ${{ runner.os }} failed: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"

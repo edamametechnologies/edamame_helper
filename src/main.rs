@@ -1,3 +1,8 @@
+// No unsafe code in this crate: keep it that way.
+// (`define_windows_service!` expands unsafe code from the windows-service
+// crate's own macro, which the lint does not count against this crate.)
+#![forbid(unsafe_code)]
+
 mod server;
 #[cfg(target_os = "windows")]
 mod windows;

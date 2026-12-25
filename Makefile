@@ -110,7 +110,7 @@ windows_release:
 -include ../secrets/azure-sign.env
 export
 windows_package: windows_release
-	AzureSignTool sign -kvu "${AZURE_SIGN_KEY_VAULT_URI}" -kvi "${AZURE_SIGN_CLIENT_ID}" -kvt "${AZURE_SIGN_TENANT_ID}" -kvs "${AZURE_SIGN_CLIENT_SECRET}" -kvc ${AZURE_SIGN_CERT_NAME} -tr http://timestamp.digicert.com -v ./target/wix/edamame_helper*.msi
+	powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./.github/scripts/azure_sign.ps1 ./target/wix/edamame_helper*.msi
 
 upgrade:
 	rustup update

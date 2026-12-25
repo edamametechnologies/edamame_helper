@@ -2,6 +2,9 @@ on:
   push:
     branches: [ dev, main ]
   pull_request:
+  # A required check of main's ruleset: the merge queue needs it reported
+  # on the merge group too.
+  merge_group:
 
 # Auto cancel previous runs if they were not completed.
 concurrency:
@@ -10,15 +13,21 @@ concurrency:
 
 name: Rust format
 
+permissions:
+  contents: read
+  # The EDAMAME Posture action's wait_for_api probe reads this run.
+  actions: read
+
 jobs:
   fmt:
     name: Format
     runs-on: ubuntu-latest
 
-    # CI-3 / SG-002: secrets are step-scoped, not job-scoped. The envcrypt
-    # compile inputs live on the one step that compiles (`cargo hack check`);
-    # the other steps see no secrets.
-    
+    # Secrets are step-scoped, not job-scoped. This job compiles nothing:
+    # only the EDAMAME Posture setup sees a secret (the Hub PIN). The envcrypt
+    # compile inputs are on the one step that compiles, `cargo hack check`,
+    # in the job below.
+
     steps:
 
       - name: Setup EDAMAME Posture
@@ -32,20 +41,77 @@ jobs:
           persist_credentials: false
           wait_for_api: true
 
+      # rust-toolchain.toml names the toolchain: install it (components and
+      # targets included) before any other rustup or cargo command. rustup's
+      # implicit install is deprecated (rustup#4836); `rustup show
+      # active-toolchain` installs it on a rustup older than 1.28.
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: rustup toolchain install || rustup show active-toolchain
+
+      # Every continue-on-error carries a `# soft: <class>, <reason>` line
+      # (diagnostic, judged-elsewhere or matrix-experimental); a
+      # judged-elsewhere step needs a later step or job that fails on its
+      # outcome. A gate made soft without one looks green when it failed.
+      - name: Check soft (continue-on-error) steps
+        run: |
+          python3 -m unittest discover -s ci -p 'test_soft_step_lint.py'
+          python3 ci/soft_step_lint.py
+
+      # The steps that give a job the private-crate token, run offline as
+      # GitHub runs them, and a lint: a secret does not go on a command line.
+      - name: Check the git credential steps
+        run: bash ci/test_git_credentials_steps.sh
+
       - run: rustup component add rustfmt
+
+      - name: Check code format
+        run: |
+          cargo fmt --all -- --check
+
+  # The merge queue's half of the required checks. cargo hack check takes most
+  # of this workflow's time: it runs on merge groups and on pushes, and the
+  # job's `if:` skips it on pull requests. A job skipped by its `if:` reports
+  # success, so the required check "Check all features" passes on the pull
+  # request, and the queue checks the merged result before main moves. Keep
+  # this job out of the `needs:` of a job that must run on pull requests: a
+  # skipped job skips its dependents. Both jobs are required checks of main's
+  # ruleset, which names each by its `name:` (renaming a job renames its
+  # check).
+  all_features:
+    name: Check all features
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+
+    steps:
+
+      - name: Setup EDAMAME Posture
+        uses: edamametechnologies/edamame_posture_action@v1
+        with:
+          edamame_user: ${{ vars.EDAMAME_POSTURE_USER }}
+          edamame_domain: ${{ vars.EDAMAME_POSTURE_DOMAIN }}
+          edamame_pin: ${{ secrets.EDAMAME_POSTURE_PIN }}
+          edamame_id: ${{ github.run_id }}-all-features
+          checkout: true
+          persist_credentials: false
+          wait_for_api: true
+
+      # rust-toolchain.toml names the toolchain: install it (components and
+      # targets included) before any other rustup or cargo command. rustup's
+      # implicit install is deprecated (rustup#4836); `rustup show
+      # active-toolchain` installs it on a rustup older than 1.28.
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: rustup toolchain install || rustup show active-toolchain
 
       - name: Add protoc
         run: |
           sudo apt-get update -y
           sudo apt-get install -y protobuf-compiler
 
-      - name: Check code format
-        run: |
-          cargo fmt --all -- --check
-
       - name: Install cargo-hack
         run: |
-          cargo install -f cargo-hack
+          cargo install -f cargo-hack --version 0.6.48 --locked
 
       - name: Check all features
         # envcrypt consumes these at compile time (envc! fails the build when
@@ -57,4 +123,4 @@ jobs:
           EDAMAME_SERVER_KEY: ${{ secrets.EDAMAME_SERVER_KEY }}
           EDAMAME_CLIENT_CA_PEM: ${{ secrets.EDAMAME_CLIENT_CA_PEM }}
         run: |
-          cargo hack check --all-features --all-targets
+          cargo hack check --locked --all-features --all-targets

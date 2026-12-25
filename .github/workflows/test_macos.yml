@@ -18,29 +18,15 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Write permissions are required to upload the release asset.
-permissions: write-all
+# Nothing here writes to the repository.
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: macos-latest
     timeout-minutes: 90
 
-    env:
-      EDAMAME_HELPER_SENTRY: ${{ secrets.EDAMAME_HELPER_SENTRY }}
-      PWNED_API_KEY: ${{ secrets.PWNED_API_KEY }}
-      EDAMAME_TARGET: ${{ secrets.EDAMAME_TARGET }}
-      EDAMAME_SERVER: ${{ secrets.EDAMAME_SERVER }}
-      EDAMAME_SERVER_PEM: ${{ secrets.EDAMAME_SERVER_PEM }}
-      EDAMAME_SERVER_KEY: ${{ secrets.EDAMAME_SERVER_KEY }}
-      EDAMAME_CA_PEM: ${{ secrets.EDAMAME_CA_PEM }}
-      EDAMAME_CLIENT_PEM: ${{ secrets.EDAMAME_CLIENT_PEM }}
-      EDAMAME_CLIENT_KEY: ${{ secrets.EDAMAME_CLIENT_KEY }}
-      EDAMAME_CLIENT_CA_PEM: ${{ secrets.EDAMAME_CLIENT_CA_PEM }}
-      LAMBDA_SIGNATURE: ${{ secrets.LAMBDA_SIGNATURE }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-      AWS_REGION: ${{ secrets.AWS_REGION }}
 
     steps:
 
@@ -62,12 +48,32 @@ jobs:
         env:
           EDAMAME_LLM_API_KEY: ${{ secrets.EDAMAME_LLM_API_KEY }}
 
+      # rust-toolchain.toml names the toolchain: install it (components and
+      # targets included) before any other rustup or cargo command. rustup's
+      # implicit install is deprecated (rustup#4836); `rustup show
+      # active-toolchain` installs it on a rustup older than 1.28.
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: rustup toolchain install || rustup show active-toolchain
+
       - name: Install additional packages w/ Homebrew
         run: |
           brew install protobuf
           brew install wget
 
       - name: Setup signing
+        env:
+          APPLE_DEVELOPMENT_CER: ${{ secrets.APPLE_DEVELOPMENT_CER }}
+          APPLE_DEVELOPMENT_KEY: ${{ secrets.APPLE_DEVELOPMENT_KEY }}
+          APPLE_DEVELOPER_ID_INSTALLER_CER: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_CER }}
+          APPLE_DEVELOPER_ID_INSTALLER_KEY: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_KEY }}
+          APPLE_DEVELOPER_ID_APPLICATION_CER: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_CER }}
+          APPLE_DEVELOPER_ID_APPLICATION_KEY: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_KEY }}
+          APPLE_P12_PASSWORD: ${{ secrets.APPLE_P12_PASSWORD }}
+          MACOS_KEYCHAIN_PASSWORD: ${{ secrets.MACOS_KEYCHAIN_PASSWORD }}
+          APPLE_APPSTORE_CONNECT_API_KEY: ${{ secrets.APPLE_APPSTORE_CONNECT_API_KEY }}
+          APPLE_APPSTORE_CONNECT_API_KEY_ID: ${{ secrets.APPLE_APPSTORE_CONNECT_API_KEY_ID }}
+          APPLE_APPSTORE_CONNECT_API_ISSUER_ID: ${{ secrets.APPLE_APPSTORE_CONNECT_API_ISSUER_ID }}
         shell: bash
         run: |
           # The decoded keys, certificates, .p12 bundles and App Store Connect key
@@ -78,54 +84,80 @@ jobs:
           umask 077
           trap 'rm -f certificate_*.cer certificate_*.key certificate_*.p12 appstore_connect_api_key.p8' EXIT
           # Create certificate files from secrets base64
-          echo ${{ secrets.APPLE_DEVELOPMENT_CER }} | base64 --decode > certificate_dev.cer
-          echo ${{ secrets.APPLE_DEVELOPMENT_KEY }} | base64 --decode > certificate_dev.key
-          echo ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_CER }} | base64 --decode > certificate_installer.cer
-          echo ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_KEY }} | base64 --decode > certificate_installer.key
-          echo ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_CER }} | base64 --decode > certificate_application.cer
-          echo ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_KEY }} | base64 --decode > certificate_application.key
+          echo "${APPLE_DEVELOPMENT_CER}" | base64 --decode > certificate_dev.cer
+          echo "${APPLE_DEVELOPMENT_KEY}" | base64 --decode > certificate_dev.key
+          echo "${APPLE_DEVELOPER_ID_INSTALLER_CER}" | base64 --decode > certificate_installer.cer
+          echo "${APPLE_DEVELOPER_ID_INSTALLER_KEY}" | base64 --decode > certificate_installer.key
+          echo "${APPLE_DEVELOPER_ID_APPLICATION_CER}" | base64 --decode > certificate_application.cer
+          echo "${APPLE_DEVELOPER_ID_APPLICATION_KEY}" | base64 --decode > certificate_application.key
           
           # Create p12 file
-          openssl pkcs12 -export -name zup -in certificate_dev.cer -inkey certificate_dev.key -passin pass:${{ secrets.APPLE_P12_PASSWORD }} -out certificate_dev.p12 -passout pass:${{ secrets.MACOS_KEYCHAIN_PASSWORD }}
-          openssl pkcs12 -export -name zup -in certificate_installer.cer -inkey certificate_installer.key -passin pass:${{ secrets.APPLE_P12_PASSWORD }} -out certificate_installer.p12 -passout pass:${{ secrets.MACOS_KEYCHAIN_PASSWORD }}
-          openssl pkcs12 -export -name zup -in certificate_application.cer -inkey certificate_application.key -passin pass:${{ secrets.APPLE_P12_PASSWORD }} -out certificate_application.p12 -passout pass:${{ secrets.MACOS_KEYCHAIN_PASSWORD }}
+          openssl pkcs12 -export -name zup -in certificate_dev.cer -inkey certificate_dev.key -passin env:APPLE_P12_PASSWORD -out certificate_dev.p12 -passout env:MACOS_KEYCHAIN_PASSWORD
+          openssl pkcs12 -export -name zup -in certificate_installer.cer -inkey certificate_installer.key -passin env:APPLE_P12_PASSWORD -out certificate_installer.p12 -passout env:MACOS_KEYCHAIN_PASSWORD
+          openssl pkcs12 -export -name zup -in certificate_application.cer -inkey certificate_application.key -passin env:APPLE_P12_PASSWORD -out certificate_application.p12 -passout env:MACOS_KEYCHAIN_PASSWORD
           
           # Configure Keychain
           KEYCHAIN_PATH=/tmp/app-signing.keychain-db
-          security create-keychain -p "${{ secrets.MACOS_KEYCHAIN_PASSWORD }}" $KEYCHAIN_PATH
+          security create-keychain -p "${MACOS_KEYCHAIN_PASSWORD}" $KEYCHAIN_PATH
           security set-keychain-settings -lut 21600 $KEYCHAIN_PATH
-          security unlock-keychain -p "${{ secrets.MACOS_KEYCHAIN_PASSWORD }}" $KEYCHAIN_PATH
+          security unlock-keychain -p "${MACOS_KEYCHAIN_PASSWORD}" $KEYCHAIN_PATH
           
           # Import certificates on Keychain
-          security import certificate_dev.p12 -P "${{ secrets.APPLE_P12_PASSWORD }}" -A -t cert -f pkcs12 -k $KEYCHAIN_PATH
-          security import certificate_installer.p12 -P "${{ secrets.APPLE_P12_PASSWORD }}" -A -t cert -f pkcs12 -k $KEYCHAIN_PATH
-          security import certificate_application.p12 -P "${{ secrets.APPLE_P12_PASSWORD }}" -A -t cert -f pkcs12 -k $KEYCHAIN_PATH
+          security import certificate_dev.p12 -P "${APPLE_P12_PASSWORD}" -A -t cert -f pkcs12 -k $KEYCHAIN_PATH
+          security import certificate_installer.p12 -P "${APPLE_P12_PASSWORD}" -A -t cert -f pkcs12 -k $KEYCHAIN_PATH
+          security import certificate_application.p12 -P "${APPLE_P12_PASSWORD}" -A -t cert -f pkcs12 -k $KEYCHAIN_PATH
 
           # Verify Keychain
           security list-keychain -d user -s $KEYCHAIN_PATH
 
           # Store notarization credentials
-          echo ${{ secrets.APPLE_APPSTORE_CONNECT_API_KEY }} | base64 --decode > appstore_connect_api_key.p8
-          xcrun notarytool store-credentials -k appstore_connect_api_key.p8 -d ${{ secrets.APPLE_APPSTORE_CONNECT_API_KEY_ID }} -i ${{ secrets.APPLE_APPSTORE_CONNECT_API_ISSUER_ID }} Edamame
+          echo "${APPLE_APPSTORE_CONNECT_API_KEY}" | base64 --decode > appstore_connect_api_key.p8
+          xcrun notarytool store-credentials -k appstore_connect_api_key.p8 -d "${APPLE_APPSTORE_CONNECT_API_KEY_ID}" -i "${APPLE_APPSTORE_CONNECT_API_ISSUER_ID}" Edamame
 
       - name: Decode ES provisioning profile
+        env:
+          APPLE_ES_HELPER_PROVISIONING_PROFILE: ${{ secrets.APPLE_ES_HELPER_PROVISIONING_PROFILE }}
         shell: bash
         run: |
-          echo "${{ secrets.APPLE_ES_HELPER_PROVISIONING_PROFILE }}" | base64 --decode > /tmp/EDAMAME_Helper.provisionprofile
+          echo "${APPLE_ES_HELPER_PROVISIONING_PROFILE}" | base64 --decode > /tmp/EDAMAME_Helper.provisionprofile
 
       - name: Build helper and its standalone installer
+        env:
+          EDAMAME_HELPER_SENTRY: ${{ secrets.EDAMAME_HELPER_SENTRY }}
+          PWNED_API_KEY: ${{ secrets.PWNED_API_KEY }}
+          EDAMAME_TARGET: ${{ secrets.EDAMAME_TARGET }}
+          EDAMAME_SERVER: ${{ secrets.EDAMAME_SERVER }}
+          EDAMAME_SERVER_PEM: ${{ secrets.EDAMAME_SERVER_PEM }}
+          EDAMAME_SERVER_KEY: ${{ secrets.EDAMAME_SERVER_KEY }}
+          EDAMAME_CA_PEM: ${{ secrets.EDAMAME_CA_PEM }}
+          EDAMAME_CLIENT_PEM: ${{ secrets.EDAMAME_CLIENT_PEM }}
+          EDAMAME_CLIENT_KEY: ${{ secrets.EDAMAME_CLIENT_KEY }}
+          EDAMAME_CLIENT_CA_PEM: ${{ secrets.EDAMAME_CLIENT_CA_PEM }}
+          LAMBDA_SIGNATURE: ${{ secrets.LAMBDA_SIGNATURE }}
         shell: bash
         run: |
           rustup target add x86_64-apple-darwin
           rustup target add aarch64-apple-darwin
-          cargo build --release --target x86_64-apple-darwin
-          cargo build --release --target aarch64-apple-darwin
+          cargo build --locked --release --target x86_64-apple-darwin
+          cargo build --locked --release --target aarch64-apple-darwin
           mkdir -p target/release
           lipo -create -output target/release/edamame_helper \
             target/x86_64-apple-darwin/release/edamame_helper \
             target/aarch64-apple-darwin/release/edamame_helper
 
       - name: Packaging and signing of the Helper
+        env:
+          EDAMAME_HELPER_SENTRY: ${{ secrets.EDAMAME_HELPER_SENTRY }}
+          PWNED_API_KEY: ${{ secrets.PWNED_API_KEY }}
+          EDAMAME_TARGET: ${{ secrets.EDAMAME_TARGET }}
+          EDAMAME_SERVER: ${{ secrets.EDAMAME_SERVER }}
+          EDAMAME_SERVER_PEM: ${{ secrets.EDAMAME_SERVER_PEM }}
+          EDAMAME_SERVER_KEY: ${{ secrets.EDAMAME_SERVER_KEY }}
+          EDAMAME_CA_PEM: ${{ secrets.EDAMAME_CA_PEM }}
+          EDAMAME_CLIENT_PEM: ${{ secrets.EDAMAME_CLIENT_PEM }}
+          EDAMAME_CLIENT_KEY: ${{ secrets.EDAMAME_CLIENT_KEY }}
+          EDAMAME_CLIENT_CA_PEM: ${{ secrets.EDAMAME_CLIENT_CA_PEM }}
+          LAMBDA_SIGNATURE: ${{ secrets.LAMBDA_SIGNATURE }}
         shell: bash
         run: |
           VERSION=$(grep '^version =' ./Cargo.toml | awk '{print $3}' | tr -d '"')
@@ -140,12 +172,25 @@ jobs:
 
       - name: Tests
         id: tests
+        env:
+          EDAMAME_HELPER_SENTRY: ${{ secrets.EDAMAME_HELPER_SENTRY }}
+          PWNED_API_KEY: ${{ secrets.PWNED_API_KEY }}
+          EDAMAME_TARGET: ${{ secrets.EDAMAME_TARGET }}
+          EDAMAME_SERVER: ${{ secrets.EDAMAME_SERVER }}
+          EDAMAME_SERVER_PEM: ${{ secrets.EDAMAME_SERVER_PEM }}
+          EDAMAME_SERVER_KEY: ${{ secrets.EDAMAME_SERVER_KEY }}
+          EDAMAME_CA_PEM: ${{ secrets.EDAMAME_CA_PEM }}
+          EDAMAME_CLIENT_PEM: ${{ secrets.EDAMAME_CLIENT_PEM }}
+          EDAMAME_CLIENT_KEY: ${{ secrets.EDAMAME_CLIENT_KEY }}
+          EDAMAME_CLIENT_CA_PEM: ${{ secrets.EDAMAME_CLIENT_CA_PEM }}
+          LAMBDA_SIGNATURE: ${{ secrets.LAMBDA_SIGNATURE }}
         shell: bash
         run: |
           make test
           echo "Testing the installer"
           sudo installer -verboseR -pkg ./target/pkg/edamame-helper.pkg -target /
           bash ./macos/verify-installed-helper.sh
+        # soft: judged-elsewhere, 'Fail job if tests failed' fails the job on its outcome
         continue-on-error: true
 
       - name: EDAMAME Posture vulnerability gate
@@ -165,7 +210,7 @@ jobs:
     name: Slack alert
     needs: [build]
     if: always() && github.event_name != 'pull_request'
-    uses: edamametechnologies/.github/.github/workflows/slack-notify.yml@main
+    uses: edamametechnologies/.github/.github/workflows/slack-notify.yml@24e8d74517ab68d1b7fc794340da06c92831fe90 # main
     with:
       results: ${{ toJSON(needs) }}
     secrets:

@@ -49,10 +49,10 @@ echo "${APPLE_DEVELOPER_ID_INSTALLER_KEY}" | base64 --decode > certificate_insta
 echo "${APPLE_DEVELOPER_ID_APPLICATION_CER}" | base64 --decode > certificate_application.cer
 echo "${APPLE_DEVELOPER_ID_APPLICATION_KEY}" | base64 --decode > certificate_application.key
 
-# Create p12 files
-openssl pkcs12 -export -name zup -in certificate_dev.cer -inkey certificate_dev.key -passin pass:"${APPLE_P12_PASSWORD}" -out certificate_dev.p12 -passout pass:"${MACOS_KEYCHAIN_PASSWORD}"
-openssl pkcs12 -export -name zup -in certificate_installer.cer -inkey certificate_installer.key -passin pass:"${APPLE_P12_PASSWORD}" -out certificate_installer.p12 -passout pass:"${MACOS_KEYCHAIN_PASSWORD}"
-openssl pkcs12 -export -name zup -in certificate_application.cer -inkey certificate_application.key -passin pass:"${APPLE_P12_PASSWORD}" -out certificate_application.p12 -passout pass:"${MACOS_KEYCHAIN_PASSWORD}"
+# Create p12 files (openssl reads the passwords from the environment)
+openssl pkcs12 -export -name zup -in certificate_dev.cer -inkey certificate_dev.key -passin env:APPLE_P12_PASSWORD -out certificate_dev.p12 -passout env:MACOS_KEYCHAIN_PASSWORD
+openssl pkcs12 -export -name zup -in certificate_installer.cer -inkey certificate_installer.key -passin env:APPLE_P12_PASSWORD -out certificate_installer.p12 -passout env:MACOS_KEYCHAIN_PASSWORD
+openssl pkcs12 -export -name zup -in certificate_application.cer -inkey certificate_application.key -passin env:APPLE_P12_PASSWORD -out certificate_application.p12 -passout env:MACOS_KEYCHAIN_PASSWORD
 
 # Configure Keychain
 KEYCHAIN_PATH=/tmp/app-signing.keychain-db

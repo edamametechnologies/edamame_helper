@@ -1,5 +1,10 @@
 name: Test Helper Installers
 
+# The version under test in the run's title: release_all.sh finds the run it
+# dispatched by it (a run dispatched by someone else meanwhile has
+# another).
+run-name: ${{ github.workflow }}${{ github.event_name == 'workflow_dispatch' && format(' [version={0}]', inputs.version) || '' }}
+
 on:
   schedule:
     # Run every 6 hours
@@ -17,10 +22,16 @@ on:
         type: string
         default: latest
 
-# Auto cancel previous runs if they were not completed.
+# Auto cancel previous runs if they were not completed, within one trigger
+# and one version: the 6-hourly schedule never cancels a dispatch
+# (release_all.sh Phase 2), a dispatch never cancels the schedule, and a
+# dispatch of another version never cancels this one.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}${{ github.event_name == 'workflow_dispatch' && format('-{0}', inputs.version) || '' }}
   cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   test-installers:
@@ -45,10 +56,13 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Download installer from GitHub releases
         id: download
+        # soft: judged-elsewhere, 'Fail job if tests failed' fails the job on its outcome
         continue-on-error: true
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
@@ -180,6 +194,7 @@ jobs:
             exit 1
           fi
           echo "✅ ${{ matrix.platform }} helper installation successful"
+        # soft: judged-elsewhere, 'Fail job if tests failed' fails the job on its outcome
         continue-on-error: true
         shell: bash
 
@@ -203,6 +218,7 @@ jobs:
             exit 0
           }
           Write-Host "✅ Windows helper installation successful (Exit Code: $LASTEXITCODE)"
+        # soft: judged-elsewhere, 'Fail job if tests failed' fails the job on its outcome
         continue-on-error: true
         shell: pwsh
 
@@ -211,6 +227,7 @@ jobs:
         id: verify_macos
         run: |
           bash ./macos/verify-installed-helper.sh --structure-only
+        # soft: judged-elsewhere, 'Fail job if tests failed' fails the job on its outcome
         continue-on-error: true
         shell: bash
 
@@ -232,6 +249,7 @@ jobs:
               Write-Host "WARNING: No helper service or binary found"
             }
           }
+        # soft: judged-elsewhere, 'Fail job if tests failed' fails the job on its outcome
         continue-on-error: true
         shell: pwsh
 
@@ -240,6 +258,7 @@ jobs:
         id: run_macos
         run: |
           bash ./macos/verify-installed-helper.sh --launch-only
+        # soft: judged-elsewhere, 'Fail job if tests failed' fails the job on its outcome
         continue-on-error: true
         shell: bash
 
@@ -303,6 +322,7 @@ jobs:
             Write-Host "Error during overall functionality check: $($_.Exception.Message)"
             exit 0  # Still exit with success for CI
           }
+        # soft: judged-elsewhere, 'Fail job if tests failed' fails the job on its outcome
         continue-on-error: true
         shell: pwsh
 
@@ -321,7 +341,7 @@ jobs:
     name: Slack alert
     needs: [test-installers]
     if: always() && github.event_name != 'pull_request'
-    uses: edamametechnologies/.github/.github/workflows/slack-notify.yml@main
+    uses: edamametechnologies/.github/.github/workflows/slack-notify.yml@24e8d74517ab68d1b7fc794340da06c92831fe90 # main
     with:
       results: ${{ toJSON(needs) }}
     secrets:

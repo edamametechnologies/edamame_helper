@@ -4,38 +4,32 @@ on:
   workflow_dispatch:
     inputs:
       assemble_as_prerelease:
-        description: 'Create the GitHub release as a prerelease, so that releases/latest keeps answering the previous version while this version is assembled; the caller then publishes it (gh release edit <tag> --prerelease=false --latest). release_all.sh passes true once it carries that publish step. Default: the release is the latest as soon as it is created, as before.'
+        description: 'Create the GitHub release as a prerelease (the default since 2.4.0), so that releases/latest keeps answering the previous version while this version is assembled; release_all.sh tests the prerelease (Phase 2), then publishes it (Phase 3a). false: the release is the latest as soon as it is created, as before 2.4.0 (nothing tests it first: an operator decision).'
         type: boolean
-        default: false
+        default: true
 
 # Auto cancel previous runs if they were not completed.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Write permissions are required to upload the release asset.
-permissions: write-all
+# Read-only by default; the build job gets what it writes.
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: macos-26
+    permissions:
+      # The release: create it, move its tag, upload its asset.
+      contents: write
+      # attest-build-provenance: the OIDC token and the attestation store.
+      id-token: write
+      attestations: write
+      # The EDAMAME Posture action reads this run's artifacts.
+      actions: read
     timeout-minutes: 90
 
-    env:
-      EDAMAME_HELPER_SENTRY: ${{ secrets.EDAMAME_HELPER_SENTRY }}
-      PWNED_API_KEY: ${{ secrets.PWNED_API_KEY }}
-      EDAMAME_TARGET: ${{ secrets.EDAMAME_TARGET }}
-      EDAMAME_SERVER: ${{ secrets.EDAMAME_SERVER }}
-      EDAMAME_SERVER_PEM: ${{ secrets.EDAMAME_SERVER_PEM }}
-      EDAMAME_SERVER_KEY: ${{ secrets.EDAMAME_SERVER_KEY }}
-      EDAMAME_CA_PEM: ${{ secrets.EDAMAME_CA_PEM }}
-      EDAMAME_CLIENT_PEM: ${{ secrets.EDAMAME_CLIENT_PEM }}
-      EDAMAME_CLIENT_KEY: ${{ secrets.EDAMAME_CLIENT_KEY }}
-      EDAMAME_CLIENT_CA_PEM: ${{ secrets.EDAMAME_CLIENT_CA_PEM }}
-      LAMBDA_SIGNATURE: ${{ secrets.LAMBDA_SIGNATURE }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-      AWS_REGION: ${{ secrets.AWS_REGION }}
 
     steps:
 
@@ -69,12 +63,33 @@ jobs:
           agentic_interval: 600
         env:
           EDAMAME_LLM_API_KEY: ${{ secrets.EDAMAME_LLM_API_KEY }}
+
+      # rust-toolchain.toml names the toolchain: install it (components and
+      # targets included) before any other rustup or cargo command. rustup's
+      # implicit install is deprecated (rustup#4836); `rustup show
+      # active-toolchain` installs it on a rustup older than 1.28.
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: rustup toolchain install || rustup show active-toolchain
+
       - name: Install additional packages w/ Homebrew
         run: |
           brew install protobuf
           brew install wget
 
       - name: Setup signing
+        env:
+          APPLE_DEVELOPMENT_CER: ${{ secrets.APPLE_DEVELOPMENT_CER }}
+          APPLE_DEVELOPMENT_KEY: ${{ secrets.APPLE_DEVELOPMENT_KEY }}
+          APPLE_DEVELOPER_ID_INSTALLER_CER: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_CER }}
+          APPLE_DEVELOPER_ID_INSTALLER_KEY: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_KEY }}
+          APPLE_DEVELOPER_ID_APPLICATION_CER: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_CER }}
+          APPLE_DEVELOPER_ID_APPLICATION_KEY: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_KEY }}
+          APPLE_P12_PASSWORD: ${{ secrets.APPLE_P12_PASSWORD }}
+          MACOS_KEYCHAIN_PASSWORD: ${{ secrets.MACOS_KEYCHAIN_PASSWORD }}
+          APPLE_APPSTORE_CONNECT_API_KEY: ${{ secrets.APPLE_APPSTORE_CONNECT_API_KEY }}
+          APPLE_APPSTORE_CONNECT_API_KEY_ID: ${{ secrets.APPLE_APPSTORE_CONNECT_API_KEY_ID }}
+          APPLE_APPSTORE_CONNECT_API_ISSUER_ID: ${{ secrets.APPLE_APPSTORE_CONNECT_API_ISSUER_ID }}
         shell: bash
         run: |
           # The keys, certificates, .p12 bundles and the App Store Connect key
@@ -89,52 +104,66 @@ jobs:
           cd "$SIGNING_DIR"
 
           # Create certificate files from secrets base64
-          echo ${{ secrets.APPLE_DEVELOPMENT_CER }} | base64 --decode > certificate_dev.cer
-          echo ${{ secrets.APPLE_DEVELOPMENT_KEY }} | base64 --decode > certificate_dev.key
-          echo ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_CER }} | base64 --decode > certificate_installer.cer
-          echo ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_KEY }} | base64 --decode > certificate_installer.key
-          echo ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_CER }} | base64 --decode > certificate_application.cer
-          echo ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_KEY }} | base64 --decode > certificate_application.key
+          echo "${APPLE_DEVELOPMENT_CER}" | base64 --decode > certificate_dev.cer
+          echo "${APPLE_DEVELOPMENT_KEY}" | base64 --decode > certificate_dev.key
+          echo "${APPLE_DEVELOPER_ID_INSTALLER_CER}" | base64 --decode > certificate_installer.cer
+          echo "${APPLE_DEVELOPER_ID_INSTALLER_KEY}" | base64 --decode > certificate_installer.key
+          echo "${APPLE_DEVELOPER_ID_APPLICATION_CER}" | base64 --decode > certificate_application.cer
+          echo "${APPLE_DEVELOPER_ID_APPLICATION_KEY}" | base64 --decode > certificate_application.key
           
           # Create p12 file
-          openssl pkcs12 -export -name zup -in certificate_dev.cer -inkey certificate_dev.key -passin pass:${{ secrets.APPLE_P12_PASSWORD }} -out certificate_dev.p12 -passout pass:${{ secrets.MACOS_KEYCHAIN_PASSWORD }}
-          openssl pkcs12 -export -name zup -in certificate_installer.cer -inkey certificate_installer.key -passin pass:${{ secrets.APPLE_P12_PASSWORD }} -out certificate_installer.p12 -passout pass:${{ secrets.MACOS_KEYCHAIN_PASSWORD }}
-          openssl pkcs12 -export -name zup -in certificate_application.cer -inkey certificate_application.key -passin pass:${{ secrets.APPLE_P12_PASSWORD }} -out certificate_application.p12 -passout pass:${{ secrets.MACOS_KEYCHAIN_PASSWORD }}
+          openssl pkcs12 -export -name zup -in certificate_dev.cer -inkey certificate_dev.key -passin env:APPLE_P12_PASSWORD -out certificate_dev.p12 -passout env:MACOS_KEYCHAIN_PASSWORD
+          openssl pkcs12 -export -name zup -in certificate_installer.cer -inkey certificate_installer.key -passin env:APPLE_P12_PASSWORD -out certificate_installer.p12 -passout env:MACOS_KEYCHAIN_PASSWORD
+          openssl pkcs12 -export -name zup -in certificate_application.cer -inkey certificate_application.key -passin env:APPLE_P12_PASSWORD -out certificate_application.p12 -passout env:MACOS_KEYCHAIN_PASSWORD
           
           # Configure Keychain
           KEYCHAIN_PATH=/tmp/app-signing.keychain-db
-          security create-keychain -p "${{ secrets.MACOS_KEYCHAIN_PASSWORD }}" $KEYCHAIN_PATH
+          security create-keychain -p "${MACOS_KEYCHAIN_PASSWORD}" $KEYCHAIN_PATH
           security set-keychain-settings -lut 21600 $KEYCHAIN_PATH
-          security unlock-keychain -p "${{ secrets.MACOS_KEYCHAIN_PASSWORD }}" $KEYCHAIN_PATH
+          security unlock-keychain -p "${MACOS_KEYCHAIN_PASSWORD}" $KEYCHAIN_PATH
           
           # Import certificates on Keychain
-          security import certificate_dev.p12 -P "${{ secrets.APPLE_P12_PASSWORD }}" -A -t cert -f pkcs12 -k $KEYCHAIN_PATH
-          security import certificate_installer.p12 -P "${{ secrets.APPLE_P12_PASSWORD }}" -A -t cert -f pkcs12 -k $KEYCHAIN_PATH
-          security import certificate_application.p12 -P "${{ secrets.APPLE_P12_PASSWORD }}" -A -t cert -f pkcs12 -k $KEYCHAIN_PATH
+          security import certificate_dev.p12 -P "${APPLE_P12_PASSWORD}" -A -t cert -f pkcs12 -k $KEYCHAIN_PATH
+          security import certificate_installer.p12 -P "${APPLE_P12_PASSWORD}" -A -t cert -f pkcs12 -k $KEYCHAIN_PATH
+          security import certificate_application.p12 -P "${APPLE_P12_PASSWORD}" -A -t cert -f pkcs12 -k $KEYCHAIN_PATH
 
           # Verify Keychain
           security list-keychain -d user -s $KEYCHAIN_PATH
 
           # Store notarization credentials
-          echo ${{ secrets.APPLE_APPSTORE_CONNECT_API_KEY }} | base64 --decode > appstore_connect_api_key.p8
-          xcrun notarytool store-credentials -k appstore_connect_api_key.p8 -d ${{ secrets.APPLE_APPSTORE_CONNECT_API_KEY_ID }} -i ${{ secrets.APPLE_APPSTORE_CONNECT_API_ISSUER_ID }} Edamame
+          echo "${APPLE_APPSTORE_CONNECT_API_KEY}" | base64 --decode > appstore_connect_api_key.p8
+          xcrun notarytool store-credentials -k appstore_connect_api_key.p8 -d "${APPLE_APPSTORE_CONNECT_API_KEY_ID}" -i "${APPLE_APPSTORE_CONNECT_API_ISSUER_ID}" Edamame
 
       - name: Decode ES provisioning profile
+        env:
+          APPLE_ES_HELPER_PROVISIONING_PROFILE: ${{ secrets.APPLE_ES_HELPER_PROVISIONING_PROFILE }}
         shell: bash
         run: |
           # Owner-only, outside the OS temp roots; removed after packaging.
           umask 077
           PROFILE_DIR=$(mktemp -d "$RUNNER_TEMP/profile.XXXXXX")
-          echo "${{ secrets.APPLE_ES_HELPER_PROVISIONING_PROFILE }}" | base64 --decode > "$PROFILE_DIR/EDAMAME_Helper.provisionprofile"
+          echo "${APPLE_ES_HELPER_PROVISIONING_PROFILE}" | base64 --decode > "$PROFILE_DIR/EDAMAME_Helper.provisionprofile"
           echo "ES_PROVISIONING_PROFILE=$PROFILE_DIR/EDAMAME_Helper.provisionprofile" >> "$GITHUB_ENV"
 
       - name: Build helper and its standalone installer
+        env:
+          EDAMAME_HELPER_SENTRY: ${{ secrets.EDAMAME_HELPER_SENTRY }}
+          PWNED_API_KEY: ${{ secrets.PWNED_API_KEY }}
+          EDAMAME_TARGET: ${{ secrets.EDAMAME_TARGET }}
+          EDAMAME_SERVER: ${{ secrets.EDAMAME_SERVER }}
+          EDAMAME_SERVER_PEM: ${{ secrets.EDAMAME_SERVER_PEM }}
+          EDAMAME_SERVER_KEY: ${{ secrets.EDAMAME_SERVER_KEY }}
+          EDAMAME_CA_PEM: ${{ secrets.EDAMAME_CA_PEM }}
+          EDAMAME_CLIENT_PEM: ${{ secrets.EDAMAME_CLIENT_PEM }}
+          EDAMAME_CLIENT_KEY: ${{ secrets.EDAMAME_CLIENT_KEY }}
+          EDAMAME_CLIENT_CA_PEM: ${{ secrets.EDAMAME_CLIENT_CA_PEM }}
+          LAMBDA_SIGNATURE: ${{ secrets.LAMBDA_SIGNATURE }}
         shell: bash
         run: |
           rustup target add x86_64-apple-darwin
           rustup target add aarch64-apple-darwin
-          cargo build --release --target x86_64-apple-darwin
-          cargo build --release --target aarch64-apple-darwin
+          cargo build --locked --release --target x86_64-apple-darwin
+          cargo build --locked --release --target aarch64-apple-darwin
           mkdir -p target/release
           lipo -create -output target/release/edamame_helper \
             target/x86_64-apple-darwin/release/edamame_helper \
@@ -166,6 +195,7 @@ jobs:
       # token it warns.
       - name: Upload debug symbols to Sentry
         if: github.ref == 'refs/heads/main'
+        # soft: diagnostic, debug-symbol upload for crash reports; the shipped build does not depend on it
         continue-on-error: true
         timeout-minutes: 30
         shell: bash
@@ -186,6 +216,18 @@ jobs:
           ./tools/upload_debug_symbols.sh "$dsyms"
 
       - name: Packaging and signing of the Helper
+        env:
+          EDAMAME_HELPER_SENTRY: ${{ secrets.EDAMAME_HELPER_SENTRY }}
+          PWNED_API_KEY: ${{ secrets.PWNED_API_KEY }}
+          EDAMAME_TARGET: ${{ secrets.EDAMAME_TARGET }}
+          EDAMAME_SERVER: ${{ secrets.EDAMAME_SERVER }}
+          EDAMAME_SERVER_PEM: ${{ secrets.EDAMAME_SERVER_PEM }}
+          EDAMAME_SERVER_KEY: ${{ secrets.EDAMAME_SERVER_KEY }}
+          EDAMAME_CA_PEM: ${{ secrets.EDAMAME_CA_PEM }}
+          EDAMAME_CLIENT_PEM: ${{ secrets.EDAMAME_CLIENT_PEM }}
+          EDAMAME_CLIENT_KEY: ${{ secrets.EDAMAME_CLIENT_KEY }}
+          EDAMAME_CLIENT_CA_PEM: ${{ secrets.EDAMAME_CLIENT_CA_PEM }}
+          LAMBDA_SIGNATURE: ${{ secrets.LAMBDA_SIGNATURE }}
         shell: bash
         run: |
           ./macos/make-pkg.sh --provisioning-profile "$ES_PROVISIONING_PROFILE" && ./macos/make-distribution-pkg.sh
@@ -211,7 +253,7 @@ jobs:
       #   gh attestation verify <file> --repo edamametechnologies/edamame_helper
       - name: Attest build provenance
         if: github.ref == 'refs/heads/main'
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ./target/pkg/edamame-helper-macos-*.pkg
 
@@ -252,9 +294,10 @@ jobs:
       - name: Update the tag if it exists and points to a different commit
         if: github.ref == 'refs/heads/main' && steps.get_release.outputs.exists == 'true'
         run: |
-          gh release edit ${{ steps.get_release.outputs.tag }} --repo ${{ github.repository }} --target ${{ github.sha }}
+          gh release edit "${STEPS_GET_RELEASE_OUTPUTS_TAG}" --repo ${{ github.repository }} --target ${{ github.sha }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STEPS_GET_RELEASE_OUTPUTS_TAG: ${{ steps.get_release.outputs.tag }}
 
       # Main only
       # With the `assemble_as_prerelease` input the release is created as a
@@ -270,7 +313,7 @@ jobs:
         if: github.ref == 'refs/heads/main' && steps.get_release.outputs.exists != 'true'
         # This populates steps.get_release.outputs.upload_url with the upload_url of the release
         id: create_release
-        uses: actions/create-release@v1
+        uses: actions/create-release@0cb9c9b65d5d1901c1f53e5e66eaf4afd303e70e # v1.1.4
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -300,14 +343,17 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STEPS_GET_RELEASE_OUTPUTS_VERSION: ${{ steps.get_release.outputs.version }}
+          STEPS_GET_RELEASE_OUTPUTS_TAG: ${{ steps.get_release.outputs.tag }}
+          STEPS_GET_RELEASE_OUTPUTS_EXISTS: ${{ steps.get_release.outputs.exists }}
         run: |
           set -euo pipefail
-          VERSION="${{ steps.get_release.outputs.version }}"
-          TAG="${{ steps.get_release.outputs.tag }}"
+          VERSION="${STEPS_GET_RELEASE_OUTPUTS_VERSION}"
+          TAG="${STEPS_GET_RELEASE_OUTPUTS_TAG}"
           ASSET_NAME="edamame-helper-macos-${VERSION}.pkg"
           echo "asset_name=${ASSET_NAME}" >> "$GITHUB_OUTPUT"
 
-          if [[ "${{ steps.get_release.outputs.exists }}" != "true" ]]; then
+          if [[ "${STEPS_GET_RELEASE_OUTPUTS_EXISTS}" != "true" ]]; then
             echo "Release ${TAG} is new; asset will be uploaded."
             echo "exists=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -339,7 +385,7 @@ jobs:
       - name: Upload asset to release
         if: github.ref == 'refs/heads/main' && steps.asset_check.outputs.exists != 'true'
         # Supports overwrite
-        uses: shogo82148/actions-upload-release-asset@v1
+        uses: shogo82148/actions-upload-release-asset@73f83b114970a3485e1423ecc1fb93d887c9b096 # v1.10.7
         with:
           upload_url: ${{ steps.get_release.outputs.exists == 'true' && steps.get_release.outputs.upload_url || steps.create_release.outputs.upload_url }}
           asset_path: ./target/pkg/edamame-helper-macos-${{ steps.get_release.outputs.version }}.pkg
@@ -357,10 +403,12 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STEPS_GET_RELEASE_OUTPUTS_TAG: ${{ steps.get_release.outputs.tag }}
+          STEPS_ASSET_CHECK_OUTPUTS_ASSET_NAME: ${{ steps.asset_check.outputs.asset_name }}
         run: |
           set -euo pipefail
-          TAG="${{ steps.get_release.outputs.tag }}"
-          PKG_NAME="${{ steps.asset_check.outputs.asset_name }}"
+          TAG="${STEPS_GET_RELEASE_OUTPUTS_TAG}"
+          PKG_NAME="${STEPS_ASSET_CHECK_OUTPUTS_ASSET_NAME}"
           PUBLISHED_DIR="${RUNNER_TEMP}/published"
           mkdir -p "$PUBLISHED_DIR"
           rm -f "${PUBLISHED_DIR}/${PKG_NAME}"
@@ -378,12 +426,17 @@ jobs:
       # published there, the one this run built and uploaded otherwise.
       - name: Upload helper to AWS
         if: github.ref == 'refs/heads/main'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_REGION: ${{ secrets.AWS_REGION }}
+          STEPS_ASSET_CHECK_OUTPUTS_EXISTS: ${{ steps.asset_check.outputs.exists }}
         shell: bash
         run: |
           VERSION=$(grep '^version =' ./Cargo.toml | awk '{print $3}' | tr -d '"')
           PKG=edamame-helper-macos-${VERSION}.pkg
           PKG_DIR=./target/pkg
-          if [[ "${{ steps.asset_check.outputs.exists }}" == "true" ]]; then
+          if [[ "${STEPS_ASSET_CHECK_OUTPUTS_EXISTS}" == "true" ]]; then
             PKG_DIR="${RUNNER_TEMP}/published"
           fi
           if [[ ! -f "$PKG_DIR/$PKG" || ! -s "$PKG_DIR/$PKG" ]]; then
@@ -394,15 +447,21 @@ jobs:
           aws s3 cp "$PKG_DIR/$PKG" s3://edamame-helper/macos/$PKG --acl public-read
           aws s3 cp "$PKG_DIR/$PKG.sha256" s3://edamame-helper/macos/$PKG.sha256 --acl public-read
 
-      # Publish to Homebrew Tap
+      # Publish to Homebrew Tap: the edamame-helper@beta cask only (2.4.0).
+      # The stable cask edamame-helper moves in edamame_app's
+      # promote_release.yml, once the edamame_security release is published. The
+      # beta cask is derived from the one template, macos/edamame-helper.rb
+      # (the stable cask): the token takes @beta and the conflicts_with line
+      # names the stable cask. The promote makes the inverse change.
       - name: Publish to Homebrew Tap
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.DEV_GITHUB_TOKEN }}
+          STEPS_GET_RELEASE_OUTPUTS_VERSION: ${{ steps.get_release.outputs.version }}
         shell: bash
         run: |
           set -e
-          VERSION=${{ steps.get_release.outputs.version }}
+          VERSION="${STEPS_GET_RELEASE_OUTPUTS_VERSION}"
 
           # Download the release asset to calculate SHA256.
           # The "Upload asset to release" step above uploads the .pkg via
@@ -425,30 +484,43 @@ jobs:
             rm -f "edamame-helper-macos-${VERSION}.pkg"
             sleep "${sleep_for}"
           done
-          SHA_MACOS=$(sha256sum edamame-helper-macos-${VERSION}.pkg | awk '{print $1}')
+          SHA_MACOS=$(sha256sum "edamame-helper-macos-${VERSION}.pkg" | awk '{print $1}')
           
           # Update Homebrew Cask
           sed -i '' "s|url \".*\"|url \"https://github.com/${{ github.repository }}/releases/download/v#{version}/edamame-helper-macos-#{version}.pkg\"|g" macos/edamame-helper.rb
           sed -i '' "s|sha256 \".*\"|sha256 \"${SHA_MACOS}\"|g" macos/edamame-helper.rb
           sed -i '' "s|version \".*\"|version \"${VERSION}\"|g" macos/edamame-helper.rb
+          sed -e 's/^cask "edamame-helper" do$/cask "edamame-helper@beta" do/' \
+              -e 's/^  conflicts_with cask: "edamame-helper@beta"$/  conflicts_with cask: "edamame-helper"/' \
+              macos/edamame-helper.rb > macos/edamame-helper@beta.rb
+          # A template whose lines changed shape would publish a beta cask
+          # under the stable token: refuse instead.
+          if [ "$(grep -c '^cask "edamame-helper@beta" do$' macos/edamame-helper@beta.rb)" != "1" ] \
+             || [ "$(grep -c '^  conflicts_with cask: "edamame-helper"$' macos/edamame-helper@beta.rb)" != "1" ]; then
+            echo "ERROR: macos/edamame-helper.rb no longer derives a well-formed edamame-helper@beta cask"
+            exit 1
+          fi
           
           # Only run if token is present
-          if [ -n "${{ secrets.DEV_GITHUB_TOKEN }}" ]; then
-            # Disable credential helper to avoid keychain errors
+          if [ -n "${GH_TOKEN}" ]; then
             export GIT_TERMINAL_PROMPT=0
-            git config --global credential.helper ""
-            
-            git clone https://oauth2:${{ secrets.DEV_GITHUB_TOKEN }}@github.com/edamametechnologies/homebrew-tap.git tap
+            # git reads the token through a credential helper, from this step's
+            # environment. The empty helper first drops the others (the keychain's
+            # included), for these commands only.
+            # shellcheck disable=SC2016  # git's shell expands the variable when it runs the helper
+            helper='!f() { test "$1" = get || exit 0; echo username=oauth2; echo "password=$GH_TOKEN"; }; f'
+            tap_git() { git -c credential.helper= -c "credential.helper=$helper" "$@"; }
+            tap_git clone https://github.com/edamametechnologies/homebrew-tap.git tap
             mkdir -p tap/Casks
-            cp macos/edamame-helper.rb tap/Casks/edamame-helper.rb
+            cp macos/edamame-helper@beta.rb tap/Casks/edamame-helper@beta.rb
             cd tap
             git config user.name "EDAMAME Bot"
             git config user.email "bot@edamame.tech"
-            git add .
+            git add Casks/edamame-helper@beta.rb
             # Check if there are changes (or if it's a new repo)
             if [ -z "$(git rev-parse HEAD 2>/dev/null)" ] || ! git diff-index --quiet HEAD 2>/dev/null; then
-              git commit -m "Update edamame-helper to ${VERSION}"
-              git push origin main
+              git commit -m "Update edamame-helper@beta to ${VERSION}"
+              tap_git push origin main
             else
               echo "No changes to commit"
             fi
@@ -476,7 +548,7 @@ jobs:
           exit_on_vulnerability_findings: true
       - name: Slack alert on failure
         if: failure()
-        uses: slackapi/slack-github-action@v1.26.0
+        uses: slackapi/slack-github-action@70cd7be8e40a46e8b0eced40b0de447bdb42f68e # v1.26.0
         with:
           channel-id: ${{ vars.SLACK_ALERTS_CHANNEL || 'C072J0U9TH7' }}
           slack-message: "${{ steps.job_status_check.outcome == 'success' && '[JOB FAILURE]' || '' }}${{ steps.dump_sessions.outcome == 'failure' && '[POSTURE POST JOB FAILURE]' || '' }} Release workflow ${{ github.workflow }} for ${{ github.repository }} on ${{ runner.os }} failed: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"

@@ -1,12 +1,29 @@
-# This workflows check and ensures that the version has been updated before merging to main.
+# Advisory: a pull request into main bumps the version (ci/check_version.sh,
+# the [package] version of Cargo.toml). The check is not one of the required
+# checks of main's ruleset, so a red result does not block the merge or the
+# merge queue; it tells the author and the reviewer (a Renovate pull request,
+# which bumps nothing, stays red). It runs on pull requests only: a merge
+# group would pay the setup for a result nothing reads. Pull requests from
+# this repository's cascade/... branches need no bump: a cascade publishes
+# changes already committed and moves locks, and `make all_version` bumps the
+# version in a commit of its own. A cascade still never lowers the version.
 
 name: Check version
 
-# only run on PR to main
 on:
   pull_request:
     branches:
       - main
+
+# Auto cancel previous runs if they were not completed.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  # The EDAMAME Posture action's wait_for_api probe reads this run.
+  actions: read
 
 jobs:
   compare_versions:
@@ -16,8 +33,9 @@ jobs:
 
     steps:
 
+      # Checks the repository out on every pull request, which the comparison
+      # reads.
       - name: Setup EDAMAME Posture
-        if: github.ref == 'refs/heads/main'
         uses: edamametechnologies/edamame_posture_action@v1
         with:
           edamame_user: ${{ vars.EDAMAME_POSTURE_USER }}
@@ -25,54 +43,16 @@ jobs:
           edamame_pin: ${{ secrets.EDAMAME_POSTURE_PIN }}
           edamame_id: ${{ github.run_id }}
           checkout: true
+          # The base's version is read through the API.
           persist_credentials: false
-          
+          wait_for_api: true
+
+      - name: Test the version check
+        run: bash ci/test_check_version.sh
+
       - name: Compare versions
-        run: |
-          # Current branch version
-          grep "version" Cargo.toml | cut -d"=" -f2 | grep -o "[0-9]*" > cb_version
-          CB_MAJOR=$(cat cb_version | head -1)
-          CB_MINOR=$(cat cb_version | head -2 | tail -1)
-          CB_PATCH=$(cat cb_version | head -3 | tail -1)
-
-          # Main branch version
-          git fetch origin
-          git checkout main
-          git pull
-          grep "version" Cargo.toml | cut -d"=" -f2 | grep -o "[0-9]*" > main_version
-          MAIN_MAJOR=$(cat main_version | head -1)
-          MAIN_MINOR=$(cat main_version | head -2 | tail -1)
-          MAIN_PATCH=$(cat main_version | head -3 | tail -1)
-
-          # Show both versions
-          echo "Current branch version: $CB_MAJOR.$CB_MINOR.$CB_PATCH"
-          echo "Main branch version: $MAIN_MAJOR.$MAIN_MINOR.$MAIN_PATCH"
-
-          # Compare majors
-          if [ "$MAIN_MAJOR" -gt "$CB_MAJOR" ]; then
-            echo "Current branch's major version must be greater (or equal)"
-            exit 1
-          fi
-          if [ "$MAIN_MAJOR" -lt "$CB_MAJOR" ]; then
-            echo "Current branch version is higher than main's version :)"
-            exit 0
-          fi
-
-          # Compare minors (at this point, majors are equal)
-          if ["$MAIN_MINOR" -gt "$CB_MINOR" ]; then
-            echo "Current branch's minor version must be greater (or equal)"
-            exit 1
-          fi
-          if [ "$MAIN_MINOR" -lt "$CB_MINOR" ]; then
-            echo "Current branch version is higher than main's version :)"
-            exit 0
-          fi
-
-          # Compare patchs (at this point, majors and minors are equal)
-          if [ "$MAIN_PATCH" -ge "$CB_PATCH" ]; then
-            echo "Current branch's patch version must be greater"
-            exit 1
-          fi
-
-          echo "Current branch version is higher than main's version \@_@/"
-          exit 0
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: bash ci/check_version.sh Cargo.toml

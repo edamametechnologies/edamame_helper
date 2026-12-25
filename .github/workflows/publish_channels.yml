@@ -1,0 +1,174 @@
+name: Publish a verified release to the package channels
+
+# The stable package channel of edamame_helper (since 2.4.0): Chocolatey.
+# (The helper's Homebrew cask is the app's:
+# promote_release.yml moves it.) release_windows.yml assembles a prerelease
+# and does not push to Chocolatey; edamame_app's release_all.sh dispatches
+# this workflow in Phase 3a, once Phase 2 verified the release and Phase 3a
+# published it, with the platforms Phase 2 passed and the sha256 of the
+# SHA256SUMS it verified. Each job downloads the release's own files (nothing is rebuilt here), checks
+# them against that SHA256SUMS and GitHub's digests
+# (.github/scripts/verified_release_assets.sh), and only then writes its
+# channel. A channel never moves backwards and a published version is never
+# rewritten, so a re-run changes nothing; a manual run takes the same
+# inputs:
+#   gh workflow run publish_channels.yml --repo edamametechnologies/edamame_helper \
+#     -f version=X.Y.Z -f platforms=windows -f sums_sha256=<sha256 of SHA256SUMS>
+
+# The inputs in the run's title, in this order: release_all.sh finds the run
+# it dispatched by them.
+run-name: ${{ format('{0} [version={1} platforms={2} sums_sha256={3}]', github.workflow, inputs.version, inputs.platforms, inputs.sums_sha256) }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'The release to publish (X.Y.Z). vX.Y.Z must be published (not a prerelease).'
+        type: string
+        required: true
+      platforms:
+        description: 'A comma list of platforms; windows (Chocolatey) is the only channel here, linux and macos publish nothing.'
+        type: string
+        default: 'windows'
+      sums_sha256:
+        description: 'The sha256 of the SHA256SUMS release_all.sh Phase 2 verified (empty on a manual run: the files are then checked against the SHA256SUMS the release holds now, and its GitHub digests).'
+        type: string
+        default: ''
+
+# One publication of a version at a time, never cancelled half-way.
+concurrency:
+  group: publish-channels-${{ inputs.version }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      windows: ${{ steps.plan.outputs.windows }}
+    steps:
+      - name: Check the inputs
+        id: plan
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          PLATFORMS: ${{ inputs.platforms }}
+          SUMS_SHA256: ${{ inputs.sums_sha256 }}
+        run: |
+          set -euo pipefail
+          # The package channels are production: only main publishes them. A
+          # run from another ref fails rather than passing with nothing done.
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error::publish_channels.yml publishes only from main, not ${GITHUB_REF}: nothing was published."
+            exit 1
+          fi
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::version must be X.Y.Z, not '${VERSION}'"
+            exit 1
+          fi
+          if [[ -n "$SUMS_SHA256" && ! "$SUMS_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::sums_sha256 is not a sha256"
+            exit 1
+          fi
+          if [[ -z "$SUMS_SHA256" ]]; then
+            echo "::warning::No sums_sha256: the files are checked against the SHA256SUMS the release holds now, not the one a Phase 2 verified."
+          fi
+          windows=false
+          IFS=',' read -ra items <<< "$PLATFORMS"
+          for p in "${items[@]}"; do
+            case "$p" in
+              linux|macos) ;;
+              windows) windows=true ;;
+              *) echo "::error::unknown platform '${p}'"; exit 1 ;;
+            esac
+          done
+          echo "windows=$windows" >> "$GITHUB_OUTPUT"
+          [[ "$windows" == true ]] || echo "::notice::No windows in '${PLATFORMS}': nothing to publish."
+
+  chocolatey:
+    needs: plan
+    if: needs.plan.outputs.windows == 'true'
+    runs-on: vm-runner-windows
+    timeout-minutes: 30
+    steps:
+      - name: Setup EDAMAME Posture
+        uses: edamametechnologies/edamame_posture_action@v1
+        with:
+          edamame_user: ${{ vars.EDAMAME_POSTURE_USER }}
+          edamame_domain: ${{ vars.EDAMAME_POSTURE_DOMAIN }}
+          edamame_pin: ${{ secrets.EDAMAME_POSTURE_PIN }}
+          edamame_id: ${{ github.run_id }}-publish-chocolatey
+          auto_remediate: true
+          network_scan: true
+          auto_whitelist: true
+          auto_whitelist_artifact_name: edamame-auto-whitelist-publish-channels-chocolatey
+          wait_for_api: true
+          wait_repository: edamametechnologies/edamame_core
+          token: ${{ secrets.DEV_GITHUB_TOKEN }}
+          wait_for_https: true
+          packet_capture: true
+          vulnerability_detection: true
+          vulnerability_detection_interval: "60"
+          agentic_mode: analyze
+          agentic_provider: edamame
+          agentic_interval: 600
+        env:
+          EDAMAME_LLM_API_KEY: ${{ secrets.EDAMAME_LLM_API_KEY }}
+
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Download and verify the release's Windows installer
+        id: exe
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          SUMS_SHA256: ${{ inputs.sums_sha256 }}
+        run: |
+          set -euo pipefail
+          args=(--sums-sha256 "$SUMS_SHA256")
+          [[ -n "$SUMS_SHA256" ]] || args=()
+          line=$(bash .github/scripts/verified_release_assets.sh ${args[@]+"${args[@]}"} \
+            "${GITHUB_REPOSITORY}" "v${VERSION}" "$RUNNER_TEMP/msi" \
+            "edamame-helper-windows-${VERSION}.msi")
+          echo "sha256=${line%% *}" >> "$GITHUB_OUTPUT"
+
+      # chocolatey/publish.ps1 -Mode Promote: nothing pushed when the feed
+      # has the version (approved or in moderation), and a download that is
+      # not the verified installer is refused. A 403 while another version is
+      # in moderation DEFERS the push (chocolatey_deferred.yml retries it
+      # daily): the chocolatey-deferred artifact below is the marker
+      # release_all.sh reads.
+      - name: Publish to Chocolatey
+        id: choco
+        shell: pwsh
+        env:
+          CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}
+          CHOCOLATEY_PUSH_CLIENT: ${{ vars.CHOCOLATEY_PUSH_CLIENT || 'in-process' }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          EXPECTED_SHA256: ${{ steps.exe.outputs.sha256 }}
+        run: |
+          ./chocolatey/publish.ps1 -Mode Promote -Version $env:RELEASE_VERSION -ExpectedSha256 $env:EXPECTED_SHA256 -MarkerDir $env:RUNNER_TEMP
+
+      - name: Record the deferred Chocolatey publish (read by edamame_app release_all.sh)
+        if: steps.choco.outputs.result == 'deferred'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: chocolatey-deferred
+          path: ${{ runner.temp }}/chocolatey-deferred.json
+          if-no-files-found: error
+
+      - name: Dump EDAMAME Posture sessions
+        if: always()
+        # soft: diagnostic, session and findings dump for debugging the job; the publish steps fail the job on their own
+        continue-on-error: true
+        uses: edamametechnologies/edamame_posture_action@v1
+        with:
+          dump_sessions_log: true
+          dump_vulnerability_findings: true
