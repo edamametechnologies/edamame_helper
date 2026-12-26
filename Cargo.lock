@@ -1235,7 +1235,7 @@ dependencies = [
 [[package]]
 name = "edamame_foundation"
 version = "2.3.5"
-source = "git+https://github.com/edamametechnologies/edamame_foundation?branch=main#5f7ae916bb8e8229a809c6850bd28a92d5bed1c8"
+source = "git+https://github.com/edamametechnologies/edamame_foundation?branch=main#cccbd2546052cc14178df8b48448b9ccf41f054e"
 dependencies = [
  "anyhow",
  "arc-swap",
