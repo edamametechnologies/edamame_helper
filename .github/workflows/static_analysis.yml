@@ -45,6 +45,24 @@ jobs:
         shell: bash
         run: rustup toolchain install || rustup show active-toolchain
 
+      # Every third-party component of every build that ships has a licence and
+      # its text, and every embedded data file is listed (third_party.json): the
+      # release jobs generate the same files and publish them. Nothing is
+      # compiled.
+      - name: Third-party notices of the release targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in x86_64-apple-darwin \
+            aarch64-apple-darwin \
+            x86_64-pc-windows-msvc; do
+            args=()
+            case "$target" in
+              *-msvc) args=(--with msvc-runtime --with wix3=0) ;;
+            esac
+            bash .github/scripts/third_party_notices.sh generate edamame_helper 0.0.0 "$target" --target "$target" "${args[@]}"
+          done
+
       - name: Install system dependencies
         run: |
           sudo apt-get update -y
@@ -139,6 +157,16 @@ jobs:
 
       - name: Test the lint ratchet
         run: python3 -m unittest discover -s ci -p 'test_lint_ratchet.py'
+
+      # The tests of the release steps replace gh with a stand-in that takes
+      # every option; this asks the real one, without a request to GitHub.
+      - name: The GitHub CLI knows the options the workflows and scripts give it
+        run: |
+          python3 -m unittest discover -s ci -p 'test_gh_options_check.py'
+          python3 ci/gh_options_check.py
+
+      - name: Every workflow download is tried again
+        run: python3 -m unittest discover -s ci -p 'test_workflow_downloads.py'
 
       - name: Shell and workflow lint ratchet
         run: python3 ci/lint_ratchet.py check

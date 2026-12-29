@@ -30,6 +30,7 @@ macos_package:
 	lipo -create -output target/release/edamame_helper \
     target/x86_64-apple-darwin/release/edamame_helper \
     target/aarch64-apple-darwin/release/edamame_helper
+	bash .github/scripts/helper_notices.sh macos
 	./macos/make-pkg.sh --provisioning-profile "$(HOME)/Library/MobileDevice/Provisioning Profiles/EDAMAME_Helper.provisionprofile"
 
 macos_publish: macos_package
@@ -105,7 +106,9 @@ windows_debug:
 	export RUST_BACKTRACE=1; export EDAMAME_LOG_LEVEL=info; ./target/debug/edamame_helper.exe
 
 windows_release:
-	cargo build --release && cargo wix --nocapture --no-build
+	cargo build --release
+	bash .github/scripts/helper_notices.sh windows
+	cargo wix --nocapture --no-build
 
 -include ../secrets/azure-sign.env
 export

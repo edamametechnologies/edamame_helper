@@ -93,6 +93,18 @@
             <Directory Id='$(var.PlatformProgramFilesFolder)' Name='PFiles'>
                 <Directory Id='APPLICATIONFOLDER' Name='edamame_helper'>
 
+                    <!-- The third-party notices of the executable and of this
+                         installer: .github/scripts/helper_notices.sh writes
+                         the file before cargo wix runs. -->
+                    <Component Id='NoticesComponent' Guid='*'>
+                        <File
+                            Id='ThirdPartyNotices'
+                            Name='third-party-notices.txt'
+                            DiskId='1'
+                            Source='target\notices\third-party-notices.txt'
+                            KeyPath='yes'/>
+                    </Component>
+
                     <Directory Id='Bin' Name='bin'>
 
                          <!-- Component for the executable -->
@@ -146,6 +158,7 @@
             Absent='disallow'>
             
             <ComponentRef Id='ExeComponent'/>
+            <ComponentRef Id='NoticesComponent'/>
         </Feature>
 
         <SetProperty Id='ARPINSTALLLOCATION' Value='[APPLICATIONFOLDER]' After='CostFinalize'/>

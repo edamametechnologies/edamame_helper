@@ -146,3 +146,7 @@ This helper is part of the broader EDAMAME security ecosystem:
 - **[EDAMAME Posture GitLab Action](https://gitlab.com/edamametechnologies/edamame_posture_action)**: CI/CD integration to enforce posture and network controls
 - **[Threat Models](https://github.com/edamametechnologies/threatmodels)**: Threat model definitions used throughout the system
 - **[EDAMAME Hub](https://hub.edamame.tech)**: Web portal for centralized management when using these components in team environments
+
+## License
+
+The source code of EDAMAME Helper is licensed under the [Apache License 2.0](LICENSE). The distributed binaries do not contain the EDAMAME core.

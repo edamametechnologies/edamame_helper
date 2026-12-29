@@ -124,7 +124,6 @@ jobs:
       - name: Build helper and its standalone installer
         env:
           EDAMAME_HELPER_SENTRY: ${{ secrets.EDAMAME_HELPER_SENTRY }}
-          PWNED_API_KEY: ${{ secrets.PWNED_API_KEY }}
           EDAMAME_TARGET: ${{ secrets.EDAMAME_TARGET }}
           EDAMAME_SERVER: ${{ secrets.EDAMAME_SERVER }}
           EDAMAME_SERVER_PEM: ${{ secrets.EDAMAME_SERVER_PEM }}
@@ -148,7 +147,6 @@ jobs:
       - name: Packaging and signing of the Helper
         env:
           EDAMAME_HELPER_SENTRY: ${{ secrets.EDAMAME_HELPER_SENTRY }}
-          PWNED_API_KEY: ${{ secrets.PWNED_API_KEY }}
           EDAMAME_TARGET: ${{ secrets.EDAMAME_TARGET }}
           EDAMAME_SERVER: ${{ secrets.EDAMAME_SERVER }}
           EDAMAME_SERVER_PEM: ${{ secrets.EDAMAME_SERVER_PEM }}
@@ -174,7 +172,6 @@ jobs:
         id: tests
         env:
           EDAMAME_HELPER_SENTRY: ${{ secrets.EDAMAME_HELPER_SENTRY }}
-          PWNED_API_KEY: ${{ secrets.PWNED_API_KEY }}
           EDAMAME_TARGET: ${{ secrets.EDAMAME_TARGET }}
           EDAMAME_SERVER: ${{ secrets.EDAMAME_SERVER }}
           EDAMAME_SERVER_PEM: ${{ secrets.EDAMAME_SERVER_PEM }}

@@ -138,7 +138,6 @@ jobs:
           CARGO_BUILD_JOBS: 1
         run: |
           cargo install --locked cargo-wix --version 0.3.9
-          choco install wixtoolset
           echo "/c/Program\ Files\ \(x86\)/Windows\ Kits/10/bin/10.0.19041.0/x64" >> $GITHUB_PATH
 
       - name: Add Defender exclusions for build temp paths
@@ -175,6 +174,16 @@ jobs:
             }
           }
 
+      - name: Setup Python for the notices
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+
+      # The MSI installs them: made as in release_windows.yml.
+      - name: Third-party notices and SBOM
+        shell: bash
+        run: bash .github/scripts/helper_notices.sh windows
+
       - name: Build helper and its standalone installer
         shell: bash
         env:
@@ -186,7 +195,6 @@ jobs:
           # cargo's parallel codegen jobs are simultaneously writing.
           CARGO_BUILD_JOBS: 1
           EDAMAME_HELPER_SENTRY: ${{ secrets.EDAMAME_HELPER_SENTRY }}
-          PWNED_API_KEY: ${{ secrets.PWNED_API_KEY }}
           EDAMAME_TARGET: ${{ secrets.EDAMAME_TARGET }}
           EDAMAME_SERVER: ${{ secrets.EDAMAME_SERVER }}
           EDAMAME_SERVER_PEM: ${{ secrets.EDAMAME_SERVER_PEM }}
@@ -253,7 +261,6 @@ jobs:
           # the test debug rebuild on self-hosted vm-runner-windows.
           CARGO_BUILD_JOBS: 1
           EDAMAME_HELPER_SENTRY: ${{ secrets.EDAMAME_HELPER_SENTRY }}
-          PWNED_API_KEY: ${{ secrets.PWNED_API_KEY }}
           EDAMAME_TARGET: ${{ secrets.EDAMAME_TARGET }}
           EDAMAME_SERVER: ${{ secrets.EDAMAME_SERVER }}
           EDAMAME_SERVER_PEM: ${{ secrets.EDAMAME_SERVER_PEM }}

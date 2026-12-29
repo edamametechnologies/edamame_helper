@@ -135,7 +135,7 @@ jobs:
           echo "ℹ️ URL: $ASSET_URL"
           
           # Download the asset using curl
-          curl -L -o "downloaded-installer.${{ matrix.file_ext }}" "$ASSET_URL"
+          curl -L --retry 5 --retry-delay 5 -o "downloaded-installer.${{ matrix.file_ext }}" "$ASSET_URL"
           
           if [ $? -ne 0 ]; then
             echo "❌ Download failed"

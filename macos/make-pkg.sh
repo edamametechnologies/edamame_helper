@@ -58,6 +58,19 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
 EOF
 printf 'APPL????' > "$CONTENTS_DIR/PkgInfo"
 
+# The third-party notices of the binary, in the bundle (its signature covers
+# them). A release fails without them; a local or CI test package only says so.
+NOTICES="./target/notices/third-party-notices.txt"
+if [ -s "$NOTICES" ]; then
+  mkdir -p "$CONTENTS_DIR/Resources"
+  install -m 0644 "$NOTICES" "$CONTENTS_DIR/Resources/third-party-notices.txt"
+elif [ "${REQUIRE_NOTICES:-}" = "true" ]; then
+  echo "ERROR: no $NOTICES (.github/scripts/helper_notices.sh macos writes it)" >&2
+  exit 1
+else
+  echo "No $NOTICES -- the package will not carry the third-party notices"
+fi
+
 mkdir -p "$TARGET/ROOT/$ROOT"
 cp ./macos/uninstall.sh "$TARGET/ROOT/$ROOT"
 

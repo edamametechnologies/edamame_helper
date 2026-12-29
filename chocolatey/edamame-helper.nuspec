@@ -13,7 +13,9 @@
     <bugTrackerUrl>https://github.com/edamametechnologies/edamame_helper/issues</bugTrackerUrl>
     <tags>edamame security helper privileged</tags>
     <summary>Open source helper for the EDAMAME Security application</summary>
-    <description>EDAMAME Helper is the privileged companion app that safely executes checks and remediation steps requiring elevated rights.</description>
+    <description>EDAMAME Helper is the privileged companion app that safely executes checks and remediation steps requiring elevated rights.
+
+The source code of EDAMAME Helper is licensed under the Apache License 2.0. The distributed binaries do not contain the EDAMAME core.</description>
     <licenseUrl>https://github.com/edamametechnologies/edamame_helper/blob/main/LICENSE</licenseUrl>
     <requireLicenseAcceptance>false</requireLicenseAcceptance>
     <releaseNotes>https://github.com/edamametechnologies/edamame_helper/releases</releaseNotes>
