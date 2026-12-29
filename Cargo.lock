@@ -1234,8 +1234,8 @@ dependencies = [
 
 [[package]]
 name = "edamame_foundation"
-version = "2.4.0"
-source = "git+https://github.com/edamametechnologies/edamame_foundation?branch=main#f2af9ca8e6157330b311307c45be4fcc888b9b62"
+version = "2.4.1"
+source = "git+https://github.com/edamametechnologies/edamame_foundation?branch=main#206b76bbf7c223db84504762ec3e8ed3ad5fefe5"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -1304,7 +1304,7 @@ dependencies = [
 
 [[package]]
 name = "edamame_helper"
-version = "2.4.0"
+version = "2.4.1"
 dependencies = [
  "base64 0.22.1",
  "cargo-wix",
@@ -1533,8 +1533,8 @@ dependencies = [
 
 [[package]]
 name = "flodbadd"
-version = "2.4.0"
-source = "git+https://github.com/edamametechnologies/flodbadd?branch=main#ff0483e87d699f9f529a4914ab65ec32bb5d055c"
+version = "2.4.1"
+source = "git+https://github.com/edamametechnologies/flodbadd?branch=main#c2645ae0b813c9581430d1d34ab01d01308f4f88"
 dependencies = [
  "anyhow",
  "arc-swap",
