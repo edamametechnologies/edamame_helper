@@ -3,6 +3,7 @@
 // crate's own macro, which the lint does not count against this crate.)
 #![forbid(unsafe_code)]
 
+mod quarantine_release;
 mod server;
 #[cfg(target_os = "windows")]
 mod windows;
@@ -15,6 +16,7 @@ use envcrypt::envc;
 
 #[cfg(all(target_os = "windows", not(debug_assertions)))]
 fn main() -> windows_service::Result<()> {
+    quarantine_release::run_if_asked();
     let url = envc!("EDAMAME_HELPER_SENTRY");
     // Needs to be gathered within the target executable's crate
     let release = env!("CARGO_PKG_VERSION");
@@ -34,6 +36,7 @@ fn main() -> windows_service::Result<()> {
 
 #[cfg(all(target_os = "windows", debug_assertions))]
 fn main() {
+    quarantine_release::run_if_asked();
     let url = envc!("EDAMAME_HELPER_SENTRY");
     // Needs to be gathered within the target executable's crate
     let release = env!("CARGO_PKG_VERSION");
@@ -53,6 +56,7 @@ fn main() {
 
 #[cfg(not(target_os = "windows"))]
 fn main() {
+    quarantine_release::run_if_asked();
     let url = envc!("EDAMAME_HELPER_SENTRY");
     // Needs to be gathered within the target executable's crate
     let release = env!("CARGO_PKG_VERSION");

@@ -161,6 +161,23 @@
             <ComponentRef Id='NoticesComponent'/>
         </Feature>
 
+        <!-- An AI agent the agent kill switch quarantined runs again once the
+             helper is removed for good: nothing could lift the quarantine
+             then. Between the stop of the service and the removal of the
+             files, as LocalSystem. Not when another version replaces this
+             one, which goes on with the quarantine. A failure never keeps the
+             product installed. -->
+        <CustomAction
+            Id='ReleaseAgentQuarantine'
+            FileKey='EDAMAMEHelperExe'
+            ExeCommand='agent-quarantine-release-all'
+            Execute='deferred'
+            Impersonate='no'
+            Return='ignore'/>
+        <InstallExecuteSequence>
+            <Custom Action='ReleaseAgentQuarantine' After='StopServices'>REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+        </InstallExecuteSequence>
+
         <SetProperty Id='ARPINSTALLLOCATION' Value='[APPLICATIONFOLDER]' After='CostFinalize'/>
         <Icon Id='ProductICO' SourceFile='wix\Product.ico'/>
         <Property Id='ARPPRODUCTICON' Value='ProductICO' />

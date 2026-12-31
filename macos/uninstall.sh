@@ -21,6 +21,14 @@ sleep 2
 echo "Killing zombies"
 killall -9 edamame_helper 2>/dev/null || true
 
+# An AI agent the agent kill switch quarantined runs again: once the helper is
+# gone nothing could lift the quarantine.
+HELPER="$TARGET/edamame_helper.app/Contents/MacOS/edamame_helper"
+if [ -x "$HELPER" ]; then
+	echo "Releasing quarantined AI agents"
+	"$HELPER" agent-quarantine-release-all || true
+fi
+
 # Warning !
 echo "Deleting installed files and logs"
 rm -rf "$TARGET"
