@@ -51,6 +51,10 @@ gate draft false
 expect "gate: a draft moves none" 0 "stable=false"
 gate "" false
 expect "gate: an unreadable release fails the run" 1 "Cannot read release"
+gate $'published\r' false
+expect "gate: a carriage return after the state changes nothing" 0 "stable=true"
+gate something false
+expect "gate: a state it does not know fails the run" 1 "unknown state"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -1,5 +1,6 @@
 //! `edamame_helper agent-quarantine-release-all`: make every AI agent program
-//! the agent kill switch quarantined runnable again, then exit.
+//! the agent kill switch quarantined runnable again, start the background
+//! service it ended with its agent (Windows), then exit.
 //!
 //! The uninstall script runs it after the helper stopped and before its files
 //! are deleted: with the helper gone nothing could lift a quarantine, and the
@@ -8,7 +9,8 @@
 //! helper nor the app.
 
 use edamame_foundation::process_control::{
-    release_every_quarantine, AgentQuarantineReport, AGENT_QUARANTINE_UNSUPPORTED, QUARANTINE_AWAY,
+    release_every_quarantine, start_every_agent_service, AgentQuarantineReport, AgentStopReport,
+    AGENT_QUARANTINE_UNSUPPORTED, OUTCOME_FAILED, OUTCOME_STARTED, QUARANTINE_AWAY,
     QUARANTINE_MACOS_REFUSES, QUARANTINE_MISSING, QUARANTINE_OPEN,
 };
 
@@ -37,7 +39,31 @@ pub fn run_if_asked() {
     for line in lines {
         println!("{line}");
     }
+    // Once its programs run again.
+    for line in services(&start_every_agent_service()) {
+        println!("{line}");
+    }
     std::process::exit(code);
+}
+
+/// What became of the agents' background services, in words. One that does
+/// not start does so with the machine: it is no failure of the release.
+fn services(report: &AgentStopReport) -> Vec<String> {
+    report
+        .processes
+        .iter()
+        .filter_map(|row| match row.outcome.as_str() {
+            OUTCOME_STARTED => Some(format!(
+                "Agent kill switch: the background service of {} runs again",
+                row.agent
+            )),
+            OUTCOME_FAILED => Some(format!(
+                "Agent kill switch: the background service of {} was not started ({}). It starts with the machine",
+                row.agent, row.detail
+            )),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The exit code and the words. A report that measured nothing is a failure:
@@ -93,7 +119,10 @@ fn result(report: &AgentQuarantineReport) -> (i32, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use edamame_foundation::process_control::AgentQuarantineFile;
+    use edamame_foundation::process_control::{
+        AgentProcessOutcome, AgentQuarantineFile, OUTCOME_GONE, OUTCOME_REFUSED, OUTCOME_RUNNING,
+        ROLE_SERVICE,
+    };
 
     fn report(states: &[&str]) -> AgentQuarantineReport {
         AgentQuarantineReport {
@@ -131,6 +160,40 @@ mod tests {
         ] {
             assert!(!asked(arguments(other)), "{other:?}");
         }
+    }
+
+    /// Only a service that was started, or could not be, is told of.
+    #[test]
+    fn a_service_that_was_ended_is_started_and_said() {
+        let report = AgentStopReport {
+            measured: true,
+            detail: String::new(),
+            processes: [
+                OUTCOME_STARTED,
+                OUTCOME_FAILED,
+                OUTCOME_RUNNING,
+                OUTCOME_GONE,
+                OUTCOME_REFUSED,
+            ]
+            .iter()
+            .map(|outcome| AgentProcessOutcome {
+                agent: "claude_desktop".to_string(),
+                pid: 0,
+                start_ms: 0,
+                image: String::new(),
+                role: ROLE_SERVICE.to_string(),
+                outcome: outcome.to_string(),
+                detail: "service S: why".to_string(),
+            })
+            .collect(),
+        };
+        assert_eq!(
+            services(&report),
+            [
+                "Agent kill switch: the background service of claude_desktop runs again",
+                "Agent kill switch: the background service of claude_desktop was not started (service S: why). It starts with the machine"
+            ]
+        );
     }
 
     #[test]

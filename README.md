@@ -70,11 +70,17 @@ msiexec /i edamame-helper-windows-VERSION.msi /qn
 
 > **Raspberry Pi Users**: EDAMAME Helper functionality is built into edamame-posture, which supports all Raspberry Pi models.
 
-The EDAMAME Helper is built into the EDAMAME Posture package on Linux:
+The EDAMAME Helper is built into the EDAMAME Posture package on Linux.
 
+The repository's signing key first. Download it and display its fingerprint:
+```bash
+wget -O edamame.key https://edamame.s3.eu-west-1.amazonaws.com/repo/public.key
+gpg --show-keys --with-fingerprint edamame.key
+```
+The fingerprint must be `D1C5 8B47 675E 4867 92DA  FBAE 42A2 002B 57F1 A203`. Do not continue if it is different. Then:
 ```bash
 # Add the EDAMAME repository (if not already added)
-wget -O - https://edamame.s3.eu-west-1.amazonaws.com/repo/public.key | sudo gpg --dearmor -o /usr/share/keyrings/edamame.gpg
+gpg --dearmor < edamame.key | sudo tee /usr/share/keyrings/edamame.gpg > /dev/null
 echo "deb [arch=amd64 signed-by=/usr/share/keyrings/edamame.gpg] https://edamame.s3.eu-west-1.amazonaws.com/repo stable main" | sudo tee /etc/apt/sources.list.d/edamame.list
 
 # Update package list
@@ -97,12 +103,15 @@ sudo apt install edamame-security
 The EDAMAME Helper is also built into the EDAMAME Posture package on Alpine:
 
 ```bash
-# Import the public key
-wget -O /tmp/edamame.rsa.pub https://edamame.s3.eu-west-1.amazonaws.com/repo/alpine/v3.15/x86_64/edamame.rsa.pub
-sudo cp /tmp/edamame.rsa.pub /etc/apk/keys/
-
-# Add the repository
-echo "https://edamame.s3.eu-west-1.amazonaws.com/repo/alpine/v3.15/main" | sudo tee -a /etc/apk/repositories
+# Import the signing key and add the repository.
+# One command: each step runs only if the one before it succeeded, so a key
+# whose SHA-256 is not the expected one stops it before anything is installed
+# or added.
+wget -O edamame.rsa.pub "https://edamame.s3.eu-west-1.amazonaws.com/repo/alpine/v3.15/main/$(apk --print-arch)/edamame.rsa.pub" &&
+    echo "32bb30b9b83d56a84d65155c7e04095da4a554ec451627dcdd789ac4ede89d7c  edamame.rsa.pub" | sha256sum -c - &&
+    sudo cp edamame.rsa.pub /etc/apk/keys/ &&
+    { grep -qxF "https://edamame.s3.eu-west-1.amazonaws.com/repo/alpine/v3.15/main" /etc/apk/repositories ||
+        echo "https://edamame.s3.eu-west-1.amazonaws.com/repo/alpine/v3.15/main" | sudo tee -a /etc/apk/repositories; }
 
 # Install EDAMAME Posture (includes built-in helper)
 sudo apk update

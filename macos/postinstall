@@ -18,7 +18,7 @@ if /bin/launchctl bootstrap system "$PLIST" 2>/dev/null; then
   # is not running: `kickstart -k` here killed the instance bootstrap had
   # just spawned (SIGKILL while it was still being exec'd), and launchd's
   # respawn throttle then kept the helper down for 10 s while the app,
-  # relaunched by its own postinstall, came up without it (fmba-3, 2.0.7).
+  # relaunched by its own postinstall, came up without it (seen on 2.0.7).
   /bin/launchctl kickstart "$LABEL" 2>/dev/null || true
 else
   /bin/launchctl load -w "$PLIST" 2>/dev/null || /bin/launchctl load "$PLIST" 2>/dev/null || true

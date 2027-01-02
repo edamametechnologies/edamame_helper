@@ -16,6 +16,14 @@ const _: () = assert!(
     "edamame_helper must be built with edamame_foundation's model-signatures feature (Cargo.toml)"
 );
 
+// This server checks which process calls it (helper_peer_rule). A build
+// without the lookup cannot measure any caller, so the rule would have
+// nothing to check.
+const _: () = assert!(
+    edamame_foundation::helper_peer_rule::CALLER_LOOKUP,
+    "edamame_helper must be built with edamame_foundation's caller-lookup feature (Cargo.toml)"
+);
+
 lazy_static! {
     // No lock around it: `start_server` borrows it for as long as the server
     // runs, and the Windows Stop control must reach `stop_server` meanwhile.
@@ -42,8 +50,13 @@ pub fn start_server(branch: &str, url: &str, release: &str, info_string: &str) {
     init_logger("helper", url, release, "", &[]);
     info!("{}", info_string);
 
+    // A crash of this run in native code is reported by the next start, once
+    // the app's core allows reports there.
+    #[cfg(target_os = "windows")]
+    edamame_foundation::native_crash::follow_this_run("helper", release);
+
     // launchd starts the helper with 256 open files, too few at a wake or a
-    // network change (EMFILE on fmba-3): raise the soft limit before mDNS,
+    // network change (EMFILE): raise the soft limit before mDNS,
     // capture and the gRPC server open anything. Logged once; no-op on
     // Windows.
     edamame_foundation::open_files_limit::raise_open_files_limit();
@@ -180,5 +193,18 @@ mod tests {
             lines_around_serving(Err("address in use")),
             ["Server starting", "serving", "Server error: address in use"]
         );
+    }
+
+    /// Windows: this run is noted once the logger is there, which knows
+    /// whether a report can leave at all. Read from the source: the start
+    /// returns only when the server stops.
+    #[test]
+    fn the_start_notes_its_run_once_the_logger_is_set_up() {
+        let source = include_str!("server.rs").replace("\r\n", "\n");
+        let at = |needle: &str| source.find(needle).expect(needle);
+        let noted = at("#[cfg(target_os = \"windows\")]\n    \
+                        edamame_foundation::native_crash::follow_this_run(\"helper\", release);\n");
+        assert!(at("init_logger(\"helper\", url, release") < noted);
+        assert!(noted < at("edamame_foundation::runtime::init();"));
     }
 }
