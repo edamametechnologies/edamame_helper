@@ -43,7 +43,39 @@ lazy_static! {
         envc!("EDAMAME_CLIENT_CA_PEM").trim_matches('"').to_string();
 }
 
+/// The stack the server starts and serves on, on Windows: what the main
+/// thread has on macOS and Linux. Windows gives the main thread, and the one
+/// the service manager starts us on, 1 MB. Reading the published lists takes
+/// half of that in a debug build, and it grows with them: a helper that
+/// overflows ends without a word, and the app is left without one.
+#[cfg(any(target_os = "windows", test))]
+const SERVER_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+/// Run `server` to its end on a thread with [`SERVER_STACK_BYTES`]. Its panic
+/// goes on in the caller, as if it had run there.
+#[cfg(any(target_os = "windows", test))]
+fn on_server_stack(server: impl FnOnce() + Send) {
+    std::thread::scope(|scope| {
+        let served = std::thread::Builder::new()
+            .name("helper-server".to_string())
+            .stack_size(SERVER_STACK_BYTES)
+            .spawn_scoped(scope, server)
+            .expect("the server's thread starts");
+        if let Err(panic) = served.join() {
+            std::panic::resume_unwind(panic);
+        }
+    });
+}
+
+/// Start the server and serve until it is stopped.
 pub fn start_server(branch: &str, url: &str, release: &str, info_string: &str) {
+    #[cfg(target_os = "windows")]
+    on_server_stack(|| serve(branch, url, release, info_string));
+    #[cfg(not(target_os = "windows"))]
+    serve(branch, url, release, info_string);
+}
+
+fn serve(branch: &str, url: &str, release: &str, info_string: &str) {
     // The helper runs as root / SYSTEM and cannot read the user's settings:
     // it sends nothing to Sentry until the app's core tells it the user's
     // crash-report setting (`set_error_reporting` utility order, 2.0.3).
@@ -179,6 +211,39 @@ mod tests {
             .try_iter()
             .filter(|line| line == "serving" || line.starts_with("Server"))
             .collect()
+    }
+
+    /// More than Windows gives a main thread, used for real.
+    #[test]
+    fn the_server_has_more_stack_than_a_windows_main_thread() {
+        const WANTED: usize = 3 * 1024 * 1024;
+        /// Calls itself until its frames reach `WANTED` below `top`.
+        #[inline(never)]
+        fn descend(top: usize) -> usize {
+            let frame = [0u8; 1024];
+            let here = std::hint::black_box(&frame).as_ptr() as usize;
+            let used = top.abs_diff(here);
+            if used >= WANTED {
+                return used;
+            }
+            descend(top).max(std::hint::black_box(&frame).len())
+        }
+        let mut used = 0;
+        on_server_stack(|| {
+            let top = 0u8;
+            used = descend(std::hint::black_box(&top) as *const u8 as usize);
+        });
+        assert!(used >= WANTED, "{used}");
+    }
+
+    #[test]
+    fn a_panic_of_the_server_reaches_the_caller() {
+        let caught = std::panic::catch_unwind(|| on_server_stack(|| panic!("the server's own")));
+        let panic = caught.expect_err("the panic goes on");
+        assert_eq!(
+            panic.downcast_ref::<&str>().copied(),
+            Some("the server's own")
+        );
     }
 
     /// `start_server` returns when the server stops: the start is logged
